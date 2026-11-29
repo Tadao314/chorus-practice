@@ -70,9 +70,11 @@ describe('SHA-256・分割・大きさ', () => {
     expect(await sha256Hex(new TextEncoder().encode('abc'))).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
   it('8MB ずつに分け、つなぐと元に戻る（I-08）', () => {
-    const b = new Uint8Array(PART_BYTES * 2 + 123).map((_, i) => i & 255);
-    const parts = splitParts(b);
-    expect(parts.map((p) => p.length)).toEqual([PART_BYTES, PART_BYTES, 123]);
+    expect(PART_BYTES).toBe(8 * 1024 * 1024);
+    const size = 1000; // 本物の 8MB で比べると遅いので、同じ関数を小さい単位で確かめる
+    const b = new Uint8Array(size * 2 + 123).map((_, i) => i & 255);
+    const parts = splitParts(b, size);
+    expect(parts.map((p) => p.length)).toEqual([size, size, 123]);
     const joined = new Uint8Array(b.length);
     let o = 0; for (const p of parts) { joined.set(p, o); o += p.length; }
     expect(joined).toEqual(b);
