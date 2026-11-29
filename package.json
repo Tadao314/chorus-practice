@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "shared"
+    "shared",
+    "app"
   ],
   "scripts": {
+    "dev": "npm run dev -w @chorus/app",
+    "build": "npm run build -w @chorus/app",
     "test": "vitest run",
-    "typecheck": "tsc -p shared --noEmit"
+    "typecheck": "tsc -p shared --noEmit && tsc -p app --noEmit"
   },
   "devDependencies": {
     "typescript": "^7.0.2",
