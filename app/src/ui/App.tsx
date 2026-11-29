@@ -1,4 +1,4 @@
-// 曲の画面（6章）。いまはサーバーにつながず、この端末の中だけで動く（作業順 4）。
+// 曲の画面（6章）。いまはサーバーにつながず、この端末の中だけで動く（作業順 4・5）。
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { assetDurationSec, sortTracks, type Op, type Project } from '@chorus/shared';
@@ -8,7 +8,8 @@ import { makeId, ProjectStore } from '../model/projectStore';
 import { buildTargets, clipAnchors, findSnap } from '../snap/snap';
 import { ClipPanel } from './ClipPanel';
 import { ConfirmDialog, Toasts, useToasts } from './common';
-import { COMPRESSED_NOTE, importAudioFile } from './importAudio';
+import { baseName, COMPRESSED_NOTE, fileToPcm, ImportError, pcmToAsset } from './importAudio';
+import { ImportJobs, type ImportJob } from './ImportJobs';
 import { clampZoom, Timeline } from './Timeline';
 import { RULER_H, type View } from './timeline/draw';
 import { TopBar } from './TopBar';
@@ -133,32 +134,65 @@ export function App() {
     return () => removeEventListener('keydown', onKey);
   });
 
-  // 音源を取り込む。dropSec があれば落とした位置（吸い付きあり）、なければ 0 秒（U-08）
-  const addFiles = async (files: File[], trackId: string, dropSec: number | null) => {
-    for (const file of files) {
-      try {
-        toasts.push(`「${file.name}」を読み込んでいます…`, 'info', 2000);
-        const im = await importAudioFile(file, (b) => engine.decode(b), ME);
-        store.addAsset(im.asset, { buffer: im.buffer, peaks: im.peaks });
-        let start = 0;
-        if (dropSec !== null) {
-          start = dropSec;
-          const anchors = clipAnchors(start, assetDurationSec(im.asset), im.asset.onsetSec, local.snap);
-          const others = project.clips.flatMap((c) => {
-            const a = store.getSnapshot().project.assets.find((x) => x.id === c.assetId);
-            return a ? [{ startSec: c.startSec, endSec: c.startSec + assetDurationSec(a), onsetSec: a.onsetSec, name: c.name }] : [];
-          });
-          const r = findSnap(anchors, buildTargets({ bpm: project.bpm, beatsPerBar: project.timeSig.num, pxPerSec: view.pxPerSec, toggles: local.snap, others, near: anchors.map((a) => a.sec) }), view.pxPerSec, 8);
-          if (r) { start += r.deltaSec; toasts.push(`吸い付き：${r.label}`); }
-        }
-        const clipId = makeId('c_');
-        edit([{ type: 'addClip', clip: { id: clipId, trackId, assetId: im.asset.id, startSec: start, locked: false, name: im.baseName } }]);
-        setSelectedId(clipId);
-        if (im.compressed) toasts.push(COMPRESSED_NOTE, 'warn', 8000);
-      } catch {
-        toasts.push(`「${file.name}」は読めませんでした。WAVかMP3で書き出してください。`, 'warn', 6000); // I-01
+  // 音源を取り込む（8章）。dropSec があれば落とした位置（吸い付きあり）、なければ 0 秒（U-08）
+  const [jobs, setJobs] = useState<ImportJob[]>([]);
+  const jobSeq = useRef(0);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const patchJob = (id: number, patch: Partial<ImportJob>) => setJobs((js) => js.map((j) => (j.id === id ? { ...j, ...patch } : j)));
+
+  const runJob = async (job: ImportJob) => {
+    const progress = (pct: number, step: string) => patchJob(job.id, { pct, step, error: null });
+    try {
+      const pcm = await fileToPcm(job.file, progress);
+      const prep = await pcmToAsset(pcm, ME, progress);
+      // I-10：同じ曲に同じ SHA-256 の音源があれば、それを使う
+      const existing = store.getSnapshot().project.assets.find((a) => a.sha256 === prep.asset.sha256 && a.state === 'ready' && store.media.has(a.id));
+      const asset = existing ?? prep.asset;
+      if (existing) {
+        toasts.push(`「${job.file.name}」と同じ音源がもうあるので、それを使いました。`);
+      } else {
+        progress(97, '再生の準備をしています');
+        const buffer = await engine.decode(prep.wav.slice().buffer); // E-09：変換後の WAV を、この端末のレートで読む
+        store.addAsset(prep.asset, { buffer, peaks: prep.peaks, wav: prep.wav });
       }
+      let start = 0;
+      if (job.dropSec !== null) {
+        start = job.dropSec;
+        const project = store.getSnapshot().project;
+        const anchors = clipAnchors(start, assetDurationSec(asset), asset.onsetSec, local.snap);
+        const others = project.clips.flatMap((c) => {
+          const a = project.assets.find((x) => x.id === c.assetId);
+          return a ? [{ startSec: c.startSec, endSec: c.startSec + assetDurationSec(a), onsetSec: a.onsetSec, name: c.name }] : [];
+        });
+        const r = findSnap(anchors, buildTargets({ bpm: project.bpm, beatsPerBar: project.timeSig.num, pxPerSec: view.pxPerSec, toggles: local.snap, others, near: anchors.map((a) => a.sec) }), view.pxPerSec, 8);
+        if (r) { start += r.deltaSec; toasts.push(`吸い付き：${r.label}`); }
+      }
+      const clipId = makeId('c_');
+      edit([{ type: 'addClip', clip: { id: clipId, trackId: job.trackId, assetId: asset.id, startSec: start, locked: false, name: baseName(job.file.name) } }]);
+      setSelectedId(clipId);
+      if (pcm.compressed) toasts.push(COMPRESSED_NOTE, 'warn', 8000); // U-10
+      if (pcm.madeMono) toasts.push('左右がほぼ同じだったので、モノラルにしました（容量とメモリが半分になります）。', 'info', 5000);
+      progress(100, '完了');
+      setTimeout(() => setJobs((js) => js.filter((j) => j.id !== job.id)), 800);
+    } catch (e) {
+      patchJob(job.id, { error: e instanceof ImportError ? e.message : `読み込めませんでした（${String(e)}）` });
     }
+  };
+  /** 1つずつ順に処理する（メモリを使いすぎないため） */
+  const enqueue = (job: ImportJob) => { queue.current = queue.current.then(() => runJob(job)); };
+
+  const addFiles = (files: File[], trackId: string, dropSec: number | null) => {
+    for (const file of files) {
+      const job: ImportJob = { id: ++jobSeq.current, file, trackId, dropSec, pct: 0, step: '順番を待っています', error: null };
+      setJobs((js) => [...js, job]);
+      enqueue(job);
+    }
+  };
+  const retryJob = (id: number) => {
+    const job = jobs.find((j) => j.id === id);
+    if (!job) return;
+    patchJob(id, { error: null, pct: 0, step: '順番を待っています' });
+    enqueue({ ...job, error: null });
   };
 
   // トラックの高さ：画面に収まるように（スクロールバーを出さない）
@@ -209,7 +243,7 @@ export function App() {
             const n = project.clips.filter((c) => c.trackId === id).length;
             setConfirm({ title: `トラック「${t.name}」を消しますか？`, body: n ? `中のクリップ ${n} 個も消えます。「元に戻す」で戻せます。` : '「元に戻す」で戻せます。', ok: '消す', run: () => edit([{ type: 'deleteTrack', trackId: id }]) });
           }}
-          onAddFiles={(id, files) => void addFiles(files, id, null)}
+          onAddFiles={(id, files) => addFiles(files, id, null)}
           onAddTrack={() => edit([{ type: 'addTrack', track: { id: makeId('t_'), name: `パート${tracks.length + 1}`, order: tracks.length } }])}
           canAddTrack={tracks.length < MAX_TRACKS}
         />
@@ -219,7 +253,7 @@ export function App() {
           getPlayhead={() => engine.position()} playing={playing} onSeek={seek}
           onMoveClip={(clipId, startSec, trackId) => edit([{ type: 'moveClip', clipId, startSec, trackId }])}
           onSetOnset={(assetId, onsetSec) => edit([{ type: 'setOnset', assetId, onsetSec }])}
-          onDropFiles={(files, trackId, sec) => void addFiles(files, trackId, sec)}
+          onDropFiles={(files, trackId, sec) => addFiles(files, trackId, sec)}
           onLockedDrag={() => toasts.push('ロック中のクリップは動かせません。鍵のボタンで外せます。', 'warn')}
         />
       </div>
@@ -229,6 +263,7 @@ export function App() {
         onRename={(name) => selected && edit([{ type: 'renameClip', clipId: selected.id, name }])}
         onDelete={askDeleteClip} />
       {interrupted && <div className="banner">音が止められました（電話・ほかのアプリなど）。「▶ 再開」を押すと続きから鳴ります。</div>}
+      <ImportJobs jobs={jobs} onRetry={retryJob} onClose={(id) => setJobs((js) => js.filter((j) => j.id !== id))} />
       <Toasts items={toasts.items} />
       <ConfirmDialog open={!!confirm} title={confirm?.title ?? ''} body={confirm?.body} okLabel={confirm?.ok ?? ''}
         onOk={() => { confirm?.run(); setConfirm(null); }} onCancel={() => setConfirm(null)} />

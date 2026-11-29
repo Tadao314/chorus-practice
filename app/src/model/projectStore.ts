@@ -6,7 +6,8 @@ import { applyOps, invertOps, type Asset, type Op, type OpFailure, type Project 
 import type { Peaks } from '../audio/analysis';
 
 type Entry = { forward: Op[]; inverse: Op[] };
-export type Media = { buffer: AudioBuffer; peaks: Peaks };
+/** 端末の中だけに持つ音のデータ。wav は変換後の WAV（作業順 6 で送り、7 で端末に保存する） */
+export type Media = { buffer: AudioBuffer; peaks: Peaks; wav?: Uint8Array };
 
 export class ProjectStore {
   private project: Project;
