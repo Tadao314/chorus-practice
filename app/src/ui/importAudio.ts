@@ -7,6 +7,7 @@ import type { Asset } from '@chorus/shared';
 import { buildPeaks, detectOnset, type Peaks } from '../audio/analysis';
 import { looksCompressed, MAX_WAV_BYTES, sha256Hex, shapeChannels, sizeLimitMessage, TARGET_RATE, wavBytesFor } from '../audio/ingest';
 import { encodeWav16 } from '../audio/wav';
+import { parsePcmFile, type RawPcm } from '../audio/pcmFile';
 import { makeId } from '../model/projectStore';
 
 export type Progress = (pct: number, step: string) => void;
@@ -22,11 +23,17 @@ export async function fileToPcm(file: File, progress: Progress): Promise<Pcm> {
   const bytes = await file.arrayBuffer();
   progress(15, '音を取り出しています');
   let decoded: AudioBuffer;
+  const Offline = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
   try {
-    const Offline = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
-    decoded = await new Offline(1, 1, TARGET_RATE).decodeAudioData(bytes); // 48kHz へ変換される
+    decoded = await new Offline(1, 1, TARGET_RATE).decodeAudioData(bytes.slice(0)); // 48kHz へ変換される
   } catch {
-    throw new ImportError('この形式は読めませんでした。WAVかMP3で書き出してください。'); // I-01
+    // ブラウザが読めない PCM（AIFF・24bit・浮動小数点など）は自前で読み、48kHz に変換する
+    let raw: RawPcm;
+    try { raw = parsePcmFile(new Uint8Array(bytes)); } catch {
+      throw new ImportError('この形式は読めませんでした。WAVかMP3で書き出してください。'); // I-01
+    }
+    progress(25, `${raw.sampleRate}Hz から 48kHz に変換しています`);
+    decoded = await resampleTo(raw, TARGET_RATE, Offline);
   }
   // 変換する前に大きさを確かめる（I-07。モノラルでも超えるなら、整える前に断る）
   if (wavBytesFor(decoded.length, 1) > MAX_WAV_BYTES) throw new ImportError(sizeLimitMessage());
@@ -67,6 +74,25 @@ export async function pcmToAsset(pcm: Pcm, memberName: string, progress: Progres
     createdBy: memberName,
   };
   return { asset, wav, peaks };
+}
+
+/** OfflineAudioContext で別のサンプルレートへ変換する（decodeAudioData と同じ仕組みに任せる） */
+async function resampleTo(raw: RawPcm, rate: number, Offline: typeof OfflineAudioContext): Promise<AudioBuffer> {
+  const nch = raw.channels.length, frames = raw.channels[0]?.length ?? 0;
+  if (frames === 0) throw new ImportError('音が入っていません。');
+  if (raw.sampleRate === rate) {
+    const ctx = new Offline(nch, frames, rate);
+    const b = ctx.createBuffer(nch, frames, rate);
+    raw.channels.forEach((ch, i) => b.copyToChannel(ch as Float32Array<ArrayBuffer>, i));
+    return b;
+  }
+  const outFrames = Math.round(frames * rate / raw.sampleRate);
+  const ctx = new Offline(nch, outFrames, rate);
+  const src = ctx.createBufferSource();
+  const b = ctx.createBuffer(nch, frames, raw.sampleRate);
+  raw.channels.forEach((ch, i) => b.copyToChannel(ch as Float32Array<ArrayBuffer>, i));
+  src.buffer = b; src.connect(ctx.destination); src.start(0);
+  return ctx.startRendering();
 }
 
 /** U-10・I-04 の注意 */
