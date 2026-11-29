@@ -5,6 +5,7 @@ import {
   type Action, type Api, type ApiResult, type Asset, type ErrorCode, type MemberInfo, type Project, type ProjectSummary, type Role,
 } from '@chorus/shared';
 import { BusyError, type Backend, type Path } from './backend';
+import { DRIVE_CHUNK_BYTES, DRIVE_MAX_BYTES } from '@chorus/shared';
 
 type Member = MemberInfo & { keyHash: string };
 type Me = { id: string; name: string; role: Role };
@@ -229,6 +230,27 @@ const handlers: Handlers = {
 
   listMembers: (_a, _me, b) => ({ members: loadMembers(b).map(({ keyHash: _k, ...m }) => (void _k, m)) }),
 
+  driveInfo: (a, _me, b) => {
+    const fileId = driveId(a.fileId), rk = driveKey(a.resourceKey);
+    const m = b.driveMeta(fileId, rk);
+    if (m.status === 'not_found' || m.status === 'no_access') {
+      return fail('not_found', 'ファイルを開けませんでした。Drive の「共有」で「リンクを知っている全員」にするか、船長のアカウントに共有してください。');
+    }
+    if (m.status !== 'ok') return fail('server', `Drive を読めませんでした（${m.message}）`);
+    if (m.mimeType === 'application/vnd.google-apps.folder') fail('bad_request', 'フォルダのリンクです。音声ファイルのリンクを貼ってください。');
+    if (m.mimeType.startsWith('application/vnd.google-apps.')) fail('bad_request', 'ドキュメントなどのリンクです。音声ファイルのリンクを貼ってください。');
+    if (!(m.size > 0)) fail('bad_request', 'ファイルが空です。');
+    if (m.size > DRIVE_MAX_BYTES) fail('too_large', 'ファイルが大きすぎます（300MB まで）。');
+    return { name: m.name, size: m.size, mimeType: m.mimeType, chunkCount: Math.ceil(m.size / DRIVE_CHUNK_BYTES) };
+  },
+
+  driveChunk: (a, _me, b) => {
+    const fileId = driveId(a.fileId), rk = driveKey(a.resourceKey);
+    if (!Number.isInteger(a.index) || a.index < 0 || a.index * DRIVE_CHUNK_BYTES >= DRIVE_MAX_BYTES) fail('bad_request', 'index が不正です');
+    const start = a.index * DRIVE_CHUNK_BYTES;
+    return { base64: b.driveRange(fileId, rk, start, start + DRIVE_CHUNK_BYTES - 1) };
+  },
+
   revokeMember: (a, me, b) => {
     const mid = id(a.memberId, 'memberId');
     if (mid === me.id) fail('bad_request', '自分自身は取り消せません');
@@ -239,6 +261,16 @@ const handlers: Handlers = {
     return {};
   },
 };
+
+function driveId(x: unknown): string {
+  if (typeof x !== 'string' || !/^[\w-]{20,200}$/.test(x)) fail('bad_request', 'Drive のファイルの ID が不正です');
+  return x as string;
+}
+function driveKey(x: unknown): string | null {
+  if (x === null || x === undefined || x === '') return null;
+  if (typeof x !== 'string' || !/^[\w-]{1,200}$/.test(x)) fail('bad_request', 'resourcekey が不正です');
+  return x as string;
+}
 
 function readPending(b: Backend, pid: string, aid: string): Pending {
   const t = b.readText([...assetDir(pid, aid), 'meta.json']);

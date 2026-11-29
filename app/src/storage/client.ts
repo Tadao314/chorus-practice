@@ -74,6 +74,7 @@ export class LocalClient implements ApiClient {
     const [{ handle, setupAdmin }, { MemoryBackend }] = await Promise.all([import('@chorus/gas/core'), import('@chorus/gas/memory')]);
     const b = new MemoryBackend();
     const { key } = setupAdmin(b, '自分（お試し）');
+    if (import.meta.env.DEV) (window as unknown as { __chorusMemory: unknown }).__chorusMemory = b; // 開発中の確認用
     return new LocalClient((body) => handle(body, b), key!);
   }
 

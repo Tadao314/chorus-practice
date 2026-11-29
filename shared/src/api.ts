@@ -49,6 +49,9 @@ export type Api = {
   createInvite: { args: { name: string }; result: { member: MemberInfo; key: string; inviteUrl: string | null } };
   listMembers: { args: Record<string, never>; result: { members: MemberInfo[] } };
   revokeMember: { args: { memberId: string }; result: Record<string, never> };
+  /** P1-16：Drive の共有リンクのファイルを、船長の権限で読む */
+  driveInfo: { args: { fileId: string; resourceKey: string | null }; result: { name: string; size: number; mimeType: string; chunkCount: number } };
+  driveChunk: { args: { fileId: string; resourceKey: string | null; index: number }; result: { base64: string } };
 };
 export type Action = keyof Api;
 export type ApiRequest<A extends Action = Action> = { action: A; key: string } & Api[A]['args'];

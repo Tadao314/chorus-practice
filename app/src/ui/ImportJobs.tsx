@@ -1,7 +1,10 @@
 // 取り込みの進み具合（U-09）。失敗したら「もう一度」。
 
+import type { DriveRef } from '@chorus/shared';
+
+/** 取り込む元：手元のファイルか、Drive の共有リンク（P1-16） */
 export type ImportJob = {
-  id: number; file: File; trackId: string; dropSec: number | null;
+  id: number; name: string; file: File | null; drive: DriveRef | null; trackId: string; dropSec: number | null;
   pct: number; step: string; error: string | null;
 };
 
@@ -11,7 +14,7 @@ export function ImportJobs(p: { jobs: ImportJob[]; onRetry: (id: number) => void
     <div className="jobs" aria-live="polite">
       {p.jobs.map((j) => (
         <div key={j.id} className={'job' + (j.error ? ' failed' : '')}>
-          <div className="job-name" title={j.file.name}>{j.file.name}</div>
+          <div className="job-name" title={j.name}>{j.name}</div>
           {j.error ? (
             <>
               <div className="job-error">{j.error}</div>

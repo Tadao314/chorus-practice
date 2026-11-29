@@ -2,7 +2,7 @@
 // 本番の Backend：船長のアカウントとして動き、船長の Drive に読み書きする（A-02・B-02）。
 // Drive のファイルの共有設定は変えない（B-04）。OAuth のトークンはどこにも返さない（B-03）。
 
-import { BusyError, type Backend, type Path, type StoredBlob } from './backend';
+import { BusyError, type Backend, type DriveMeta, type Path, type StoredBlob } from './backend';
 
 const hex = (bytes: GoogleAppsScript.Byte[]) => bytes.map((b) => ((b + 256) % 256).toString(16).padStart(2, '0')).join('');
 
@@ -86,6 +86,28 @@ export class GasBackend implements Backend {
     const fl = dir.getFiles(); while (fl.hasNext()) out.push({ name: fl.next().getName(), isFolder: false });
     return out;
   }
+  // ---- P1-16：Drive の REST API を、船長のトークンでサーバーの中から呼ぶ（トークンは返さない。B-03） ----
+  private driveFetch(url: string, resourceKey: string | null, fileId: string, extra: Record<string, string> = {}) {
+    const headers: Record<string, string> = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), ...extra };
+    if (resourceKey) headers['X-Goog-Drive-Resource-Keys'] = `${fileId}/${resourceKey}`; // 古い共有リンク向け
+    return UrlFetchApp.fetch(url, { headers, muteHttpExceptions: true });
+  }
+  driveMeta(fileId: string, resourceKey: string | null): DriveMeta {
+    const r = this.driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=name,size,mimeType&supportsAllDrives=true`, resourceKey, fileId);
+    const code = r.getResponseCode();
+    if (code === 404) return { status: 'not_found', message: '見つかりません' };
+    if (code === 403 || code === 401) return { status: 'no_access', message: '見る権限がありません' };
+    if (code !== 200) return { status: 'error', message: `HTTP ${code}` };
+    const j = JSON.parse(r.getContentText()) as { name: string; size?: string; mimeType: string };
+    return { status: 'ok', name: j.name, size: Number(j.size ?? 0), mimeType: j.mimeType };
+  }
+  driveRange(fileId: string, resourceKey: string | null, start: number, end: number): string {
+    const r = this.driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, resourceKey, fileId, { Range: `bytes=${start}-${end}` });
+    const code = r.getResponseCode();
+    if (code !== 200 && code !== 206) throw new Error(`Drive から受け取れませんでした（HTTP ${code}）`);
+    return Utilities.base64Encode(r.getContent());
+  }
+
   trash(p: Path) {
     const f = this.file(p);
     if (f) { f.setTrashed(true); return; }

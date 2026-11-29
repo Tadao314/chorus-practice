@@ -8,7 +8,7 @@ import { DEFAULT_TRACK_MIX, loadLocal, onceFlag, saveLocal, type ProjectLocal } 
 import { makeId, ProjectStore, type Sender } from '../model/projectStore';
 import { buildPeaks } from '../audio/analysis';
 import { parseWav16 } from '../audio/wav';
-import { downloadAsset, uploadAsset } from '../storage/assets';
+import { downloadAsset, TransferError, uploadAsset } from '../storage/assets';
 import { errorText, type ApiClient } from '../storage/client';
 import * as cache from '../storage/cache';
 import { buildTargets, clipAnchors, findSnap } from '../snap/snap';
@@ -16,6 +16,8 @@ import { ClipPanel } from './ClipPanel';
 import { ConfirmDialog, Toasts, useToasts } from './common';
 import { baseName, COMPRESSED_NOTE, fileToPcm, ImportError, pcmToAsset } from './importAudio';
 import { ImportJobs, type ImportJob } from './ImportJobs';
+import { DriveDialog } from './DriveDialog';
+import { fetchDriveFile } from '../storage/drive';
 import { clampZoom, Timeline } from './Timeline';
 import { RULER_H, type View } from './timeline/draw';
 import { TopBar } from './TopBar';
@@ -235,8 +237,21 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
   const runJob = async (job: ImportJob) => {
     const progress = (pct: number, step: string) => patchJob(job.id, { pct, step, error: null });
     try {
-      const half = (pct: number, step: string) => progress(Math.round(pct / 2), step); // 変換で 0〜50%、送るので 50〜98%
-      const pcm = await fileToPcm(job.file, half);
+      // P1-16：Drive のリンクなら、まず受付窓口から受け取る（0〜20%）
+      let file = job.file;
+      let from = 0;
+      if (!file && job.drive) {
+        progress(1, 'Drive のファイルを確かめています');
+        file = await fetchDriveFile(client, job.drive, (got, total, name) => {
+          patchJob(job.id, { name: `Drive：${name}` });
+          progress(Math.round((20 * got) / Math.max(1, total)), `Drive から受け取っています（${got}/${total}）`);
+        });
+        from = 20;
+      }
+      if (!file) throw new ImportError('取り込むものがありません。');
+      const span = 50 - from;
+      const half = (pct: number, step: string) => progress(from + Math.round((pct * span) / 100), step); // 変換で 〜50%、送るので 50〜98%
+      const pcm = await fileToPcm(file, half);
       const prep = await pcmToAsset(pcm, ME, half);
       // 再生用に読む（E-09：変換後の WAV を、この端末のレートで）
       const same = store.getSnapshot().project.assets.find((a) => a.sha256 === prep.asset.sha256 && a.state === 'ready' && store.media.has(a.id));
@@ -255,10 +270,10 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         if (r) { start += r.deltaSec; toasts.push(`吸い付き：${r.label}`); }
       }
       const clipId = makeId('c_');
-      const name = baseName(job.file.name);
+      const name = baseName(file.name);
       if (same) {
         // I-10：同じ曲に同じ音源があれば、送らずにそれを使う
-        toasts.push(`「${job.file.name}」と同じ音源がもうあるので、それを使いました。`);
+        toasts.push(`「${file.name}」と同じ音源がもうあるので、それを使いました。`);
         edit([{ type: 'addClip', clip: { id: clipId, trackId: job.trackId, assetId: same.id, startSec: start, locked: false, name } }]);
       } else {
         // I-09：分けて送り、確定してクリップを作る。確定するまで他の人には見えない
@@ -267,7 +282,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         store.setMedia(up.assetId, media);
         void cache.putAsset(up.assetId, prep.asset.sha256, prep.wav, project.id).then(() => cache.putPeaks(up.assetId, prep.peaks));
         store.setRemote(up.project);
-        if (up.existing) toasts.push(`「${job.file.name}」と同じ音源がもうあったので、それを使いました。`);
+        if (up.existing) toasts.push(`「${file.name}」と同じ音源がもうあったので、それを使いました。`);
       }
       setSelectedId(clipId);
       if (pcm.compressed) toasts.push(COMPRESSED_NOTE, 'warn', 8000); // U-10
@@ -275,7 +290,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
       progress(100, '完了');
       setTimeout(() => setJobs((js) => js.filter((j) => j.id !== job.id)), 800);
     } catch (e) {
-      patchJob(job.id, { error: e instanceof ImportError ? e.message : `読み込めませんでした（${String(e)}）` });
+      patchJob(job.id, { error: e instanceof ImportError || e instanceof TransferError ? e.message : `読み込めませんでした（${String(e)}）` });
     }
   };
   /** 1つずつ順に処理する（メモリを使いすぎないため） */
@@ -283,10 +298,17 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
 
   const addFiles = (files: File[], trackId: string, dropSec: number | null) => {
     for (const file of files) {
-      const job: ImportJob = { id: ++jobSeq.current, file, trackId, dropSec, pct: 0, step: '順番を待っています', error: null };
+      const job: ImportJob = { id: ++jobSeq.current, name: file.name, file, drive: null, trackId, dropSec, pct: 0, step: '順番を待っています', error: null };
       setJobs((js) => [...js, job]);
       enqueue(job);
     }
+  };
+  /** P1-16：Drive の共有リンクから（0 秒に置く） */
+  const [driveFor, setDriveFor] = useState<string | null>(null);
+  const addDrive = (ref: import('@chorus/shared').DriveRef, trackId: string) => {
+    const job: ImportJob = { id: ++jobSeq.current, name: 'Google Drive のファイル', file: null, drive: ref, trackId, dropSec: null, pct: 0, step: '順番を待っています', error: null };
+    setJobs((js) => [...js, job]);
+    enqueue(job);
   };
   const retryJob = (id: number) => {
     const job = jobs.find((j) => j.id === id);
@@ -347,6 +369,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
             setConfirm({ title: `トラック「${t.name}」を消しますか？`, body: n ? `中のクリップ ${n} 個も消えます。「元に戻す」で戻せます。` : '「元に戻す」で戻せます。', ok: '消す', run: () => edit([{ type: 'deleteTrack', trackId: id }]) });
           }}
           onAddFiles={(id, files) => addFiles(files, id, null)}
+          onAddDrive={(id) => { if (offline) toasts.push('いまは取り込めません（通信できません）。', 'warn'); else setDriveFor(id); }}
           onAddTrack={() => edit([{ type: 'addTrack', track: { id: makeId('t_'), name: `パート${tracks.length + 1}`, order: tracks.length } }])}
           canAddTrack={tracks.length < MAX_TRACKS}
         />
@@ -369,6 +392,8 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
       <Downloads items={downloads} onRetry={(id) => { setDownloads((d) => { const { [id]: _x, ...r } = d; void _x; return r; }); void fetchAsset(id); }} />
       <ImportJobs jobs={jobs} onRetry={retryJob} onClose={(id) => setJobs((js) => js.filter((j) => j.id !== id))} />
       <Toasts items={toasts.items} />
+      {driveFor && <DriveDialog tracks={tracks} trackId={driveFor} onCancel={() => setDriveFor(null)}
+        onOk={(ref, trackId) => { setDriveFor(null); addDrive(ref, trackId); }} />}
       <ConfirmDialog open={!heavyOk} title="この曲はスマホでは重すぎるかもしれません" okLabel="それでも開く"
         body={`音源をすべて読み込むと約${heavyMB}MBのメモリを使います（目安は800MBまで）。途中で止まったり、ページが読み込み直されたりすることがあります。PCで開くのがおすすめです。`}
         onOk={() => setHeavyOk(true)} onCancel={() => { engine.stop(); onBack(); }} />

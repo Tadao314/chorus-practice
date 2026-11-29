@@ -156,3 +156,5 @@ table.members tr.revoked td:last-child { text-decoration: none; }
   .toasts { bottom: 150px; }
   .jobs { bottom: 150px; }
 }
+.add-file.link { border: 0; background: transparent; min-height: 0; min-width: 0; padding: 4px 2px; }
+textarea.drive-link { width: 100%; font: 14px/1.4 ui-monospace, Consolas, monospace; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); resize: none; }

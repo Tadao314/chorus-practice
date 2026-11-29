@@ -16,6 +16,7 @@ type Props = {
   onMove: (id: string, dir: -1 | 1) => void;
   onDelete: (id: string) => void;
   onAddFiles: (id: string, files: File[]) => void;
+  onAddDrive: (id: string) => void;
   onAddTrack: () => void;
   canAddTrack: boolean;
 };
@@ -79,6 +80,7 @@ export function TrackHeaders(p: Props) {
                 onChange={(e) => p.setMix(t.id, { ...m, volume: e.target.valueAsNumber })} />
               {ms(t, m)}
               {addFile(t, '＋音源')}
+              <button className="add-file link" title="Google Drive の共有リンクから取り込む" onClick={() => p.onAddDrive(t.id)}>＋Drive</button>
             </div>
           </div>
         );
@@ -101,6 +103,9 @@ export function TrackHeaders(p: Props) {
                 <button disabled={i === 0} onClick={() => p.onMove(t.id, -1)}>↑ 上へ</button>
                 <button disabled={i === p.tracks.length - 1} onClick={() => p.onMove(t.id, 1)}>↓ 下へ</button>
                 {addFile(t, '＋ 音源を追加')}
+              </div>
+              <div className="sheet-row">
+                <button onClick={() => { setSheet(null); p.onAddDrive(t.id); }}>＋ Google Drive のリンクから</button>
               </div>
               <div className="modal-actions">
                 <button className="danger" onClick={() => { setSheet(null); p.onDelete(t.id); }}>トラックを消す</button>

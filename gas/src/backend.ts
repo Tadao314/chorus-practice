@@ -33,6 +33,15 @@ export interface Backend {
   list(path: Path): { name: string; isFolder: boolean }[];
   /** ゴミ箱へ移す（完全には消さない。N-08・Z-07） */
   trash(path: Path): void;
+
+  /** P1-16：Drive のファイルの情報（船長の権限で見られなければ status に理由） */
+  driveMeta(fileId: string, resourceKey: string | null): DriveMeta;
+  /** P1-16：Drive のファイルの start〜end バイト目（end を含む）を Base64 で */
+  driveRange(fileId: string, resourceKey: string | null, start: number, end: number): string;
 }
+
+export type DriveMeta =
+  | { status: 'ok'; name: string; size: number; mimeType: string }
+  | { status: 'not_found' | 'no_access' | 'error'; message: string };
 
 export class BusyError extends Error {}

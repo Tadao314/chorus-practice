@@ -60,6 +60,10 @@ Phase 0で危ない前提を小さな試作で確かめ、Phase 1で練習に使
 - P1-14 iPhoneのマナーモード対策（7章 E-02）。
 - P1-15 自分の操作の「元に戻す」「やり直し」。仕様書で足した項目（DAWを使えない人の誤操作対策）。
 - P1-16 Google Driveの共有リンクから音源を取り込む（Q-01。2026-11-29 船長の判断で追加）。作業順6のあとに作る。
+  - 作り（2026-11-29）：トラックの「＋Drive」（スマホはトラック名を押したパネル）でリンクを貼る。受付窓口が船長のトークンで Drive の REST API を呼び（トークンは返さない。B-03）、元のファイルを 8MB ずつ渡す。そのあとは貼ったファイルと同じ取り込み処理（8章）。0秒に置く。元のファイルは300MBまで。
+  - スマホの Drive アプリの「リンクをコピー」（resourcekey 付き）にも対応する。フォルダ・ドキュメントのリンクはその場で断る。
+  - Apps Script に「外部への接続（UrlFetchApp）」の権限が新しく要る。更新した Code.gs を貼ったら、エディタで setup() を一度実行して許可し直す。
+  - V-12（要検証）：「リンクを知っている全員」にしただけのファイル（船長のものではない）を、船長の権限で読めるか。
 
 ### Phase 2：録音
 
@@ -364,6 +368,8 @@ GASのWebアプリ1本に、招待キー付きの小さなAPIを持たせる。�
 | createInvite | name | 招待リンク用の鍵（この時だけ返す） | メンバーを追加する（船長だけ） |
 | listMembers | なし | メンバーの一覧（id, name, role, createdAt, revoked） | メンバー管理画面（船長だけ） |
 | revokeMember | memberId | なし | 招待を取り消す（船長だけ） |
+| driveInfo | fileId, resourceKey | name, size, mimeType, chunkCount | Drive の共有リンクのファイルの情報（P1-16） |
+| driveChunk | fileId, resourceKey, index | base64（8MB ずつ） | Drive のファイルを受け取る（P1-16） |
 
 ### applyOpsで送れる操作
 

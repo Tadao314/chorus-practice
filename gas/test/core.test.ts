@@ -135,3 +135,36 @@ describe('sha256（同期版）', () => {
     expect(sha256Bytes(new Uint8Array(1000).fill(97))).toBe('41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3');
   });
 });
+
+describe('Drive の共有リンクから取り込む（P1-16）', () => {
+  const ID = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+  const CHUNK = 8 * 1024 * 1024;
+  it('情報とチャンク（8MB ずつ）を返す。つなぐと元に戻る', () => {
+    const { b, call, adminKey } = setup();
+    const inv = call(adminKey, 'createInvite', { name: 'アルト' }).data; // メンバーも使える
+    const bytes = new Uint8Array(CHUNK + 1000).map((_, i) => (i * 13) & 255);
+    b.driveFiles.set(ID, { name: '伴奏.mp3', mimeType: 'audio/mpeg', bytes });
+    const info = call(inv.key, 'driveInfo', { fileId: ID, resourceKey: null }).data;
+    expect(info).toEqual({ name: '伴奏.mp3', size: bytes.length, mimeType: 'audio/mpeg', chunkCount: 2 });
+    const c0 = atob(call(inv.key, 'driveChunk', { fileId: ID, resourceKey: null, index: 0 }).data.base64);
+    const c1 = atob(call(inv.key, 'driveChunk', { fileId: ID, resourceKey: null, index: 1 }).data.base64);
+    expect([c0.length, c1.length]).toEqual([CHUNK, 1000]);
+    expect(c1.charCodeAt(999)).toBe(bytes[CHUNK + 999]);
+  });
+  it('見られない・フォルダ・ドキュメント・空・大きすぎ・ID が変', () => {
+    const { b, call, adminKey } = setup();
+    expect(call(adminKey, 'driveInfo', { fileId: ID, resourceKey: null }).error.code).toBe('not_found');
+    b.driveFiles.set(ID, { name: 'x', mimeType: 'audio/wav', bytes: new Uint8Array(10), needsKey: '0-abc' });
+    expect(call(adminKey, 'driveInfo', { fileId: ID, resourceKey: null }).error.code).toBe('not_found');
+    expect(call(adminKey, 'driveInfo', { fileId: ID, resourceKey: '0-abc' }).ok).toBe(true);
+    b.driveFiles.set(ID, { name: 'x', mimeType: 'application/vnd.google-apps.folder', bytes: new Uint8Array(0) });
+    expect(call(adminKey, 'driveInfo', { fileId: ID, resourceKey: null }).error.code).toBe('bad_request');
+    b.driveFiles.set(ID, { name: 'x', mimeType: 'application/vnd.google-apps.document', bytes: new Uint8Array(5) });
+    expect(call(adminKey, 'driveInfo', { fileId: ID, resourceKey: null }).error.code).toBe('bad_request');
+    b.driveFiles.set(ID, { name: 'x', mimeType: 'audio/wav', bytes: new Uint8Array(0) });
+    expect(call(adminKey, 'driveInfo', { fileId: ID, resourceKey: null }).error.code).toBe('bad_request');
+    expect(call(adminKey, 'driveInfo', { fileId: 'short', resourceKey: null }).error.code).toBe('bad_request');
+    expect(call(adminKey, 'driveChunk', { fileId: ID, resourceKey: null, index: -1 }).error.code).toBe('bad_request');
+    expect(call(null, 'driveInfo', { fileId: ID, resourceKey: null }).error.code).toBe('bad_key');
+  });
+});
