@@ -37,6 +37,8 @@ export class GasClient implements ApiClient {
   private async withRetry<A extends Action>(action: A, args: Api[A]['args']): Promise<ApiResult<Api[A]['result']>> {
     for (let tries = 0; ; tries++) {
       const r = await this.once<A>(action, args);
+      // 端末がオフラインと分かっている時は、待たずにすぐ返す（保存した版で再生へ切り替えるため。C-06）
+      if (!r.ok && r.error.code === 'network' && typeof navigator !== 'undefined' && navigator.onLine === false) return r;
       if (r.ok || !RETRYABLE.has(r.error.code) || tries >= 5) return r;
       const waitMs = 1000 * 2 ** tries;
       this.onRetry?.({ action, error: r.error, waitMs });

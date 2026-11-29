@@ -31,7 +31,8 @@ export class ProjectStore {
   private sendError: ApiError | null = null;
   private snapshot: Snapshot;
 
-  constructor(initial: Project, private memberName: string, private onFail?: (f: OpFailure[]) => void, private sender: Sender | null = null) {
+  /** onReadOnly を渡すと読むだけ（C-06：通信できない時）。編集しようとすると呼ばれる */
+  constructor(initial: Project, private memberName: string, private onFail?: (f: OpFailure[]) => void, private sender: Sender | null = null, private onReadOnly?: () => void) {
     this.confirmed = initial;
     this.project = initial;
     this.snapshot = this.makeSnapshot();
@@ -54,6 +55,7 @@ export class ProjectStore {
   /** 自分の編集。元に戻せるよう逆操作を一緒に覚える */
   edit(ops: Op[]): OpFailure[] {
     if (ops.length === 0) return [];
+    if (this.onReadOnly) { this.onReadOnly(); return []; }
     const before = this.project;
     const inverse = invertOps(before, ops, (p, op) => applyOps(p, [op], this.ctx()).project);
     const failed = this.apply(ops);
@@ -71,6 +73,7 @@ export class ProjectStore {
   redo() { this.step(this.redoStack, this.undoStack, 'forward'); }
 
   private step(from: Entry[], to: Entry[], dir: 'inverse' | 'forward') {
+    if (this.onReadOnly) { this.onReadOnly(); return; }
     const e = from.pop();
     if (!e) return;
     this.apply(e[dir]);

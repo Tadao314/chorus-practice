@@ -9,6 +9,7 @@ import { buildPeaks } from '../audio/analysis';
 import { parseWav16 } from '../audio/wav';
 import { downloadAsset, uploadAsset } from '../storage/assets';
 import { errorText, type ApiClient } from '../storage/client';
+import * as cache from '../storage/cache';
 import { buildTargets, clipAnchors, findSnap } from '../snap/snap';
 import { ClipPanel } from './ClipPanel';
 import { ConfirmDialog, Toasts, useToasts } from './common';
@@ -25,10 +26,12 @@ const POLL_MS = 15000; // B-15
 
 export type SongProps = {
   client: ApiClient; initial: Project; me: { name: string; role: Role };
+  /** C-06：通信できない時は、保存した版で再生だけできる */
+  offline?: boolean;
   onBack: () => void; onAuthError: (e: ApiError) => void;
 };
 
-export function SongScreen({ client, initial, me, onBack, onAuthError }: SongProps) {
+export function SongScreen({ client, initial, me, onBack, onAuthError, offline = false }: SongProps) {
   const ME = me.name;
   const toasts = useToasts();
   const authErr = (e: ApiError) => { if (e.code === 'bad_key' || e.code === 'revoked') onAuthError(e); };
@@ -43,7 +46,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError }: SongPro
       const r = f[0]!;
       toasts.push(r.reason === 'locked' ? 'ロック中のクリップは動かせません。'
         : r.reason === 'not_found' ? '他の人が消したものは変えられませんでした。' : `できませんでした：${r.message}`, 'warn');
-    }, sender);
+    }, offline ? null : sender, offline ? () => toasts.push('いまは編集できません（通信できないので、この端末に保存した版を再生しています）。', 'warn') : undefined);
   }
   const store = storeRef.current;
   const { project, canUndo, canRedo, sendState, unsent, mediaVersion, sendError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -99,6 +102,12 @@ export function SongScreen({ client, initial, me, onBack, onAuthError }: SongPro
 
   const [confirm, setConfirm] = useState<null | { title: string; body?: string; ok: string; run: () => void }>(null);
 
+  useEffect(() => {
+    if (offline) return;
+    const t = setTimeout(() => void cache.saveProject(project), 1000);
+    return () => clearTimeout(t);
+  }, [project, offline]);
+
   // ---- 他の人の変更（B-15・U-17）：15秒ごとに版を確かめ、変わっていたら取り直す ----
   const refreshing = useRef(false);
   const refresh = useCallback(async (manual = false) => {
@@ -115,13 +124,13 @@ export function SongScreen({ client, initial, me, onBack, onAuthError }: SongPro
   }, [client, initial.id, store, ME]);
   useEffect(() => {
     let t: ReturnType<typeof setInterval> | null = null;
-    const start = () => { if (!t) t = setInterval(() => void refresh(), POLL_MS); };
+    const start = () => { if (!t && !offline) t = setInterval(() => void refresh(), POLL_MS); };
     const stop = () => { if (t) { clearInterval(t); t = null; } };
     const onVis = () => { if (document.visibilityState === 'visible') { void refresh(); start(); } else stop(); }; // 隠れている間は止める
     document.addEventListener('visibilitychange', onVis);
     if (document.visibilityState === 'visible') start();
     return () => { stop(); document.removeEventListener('visibilitychange', onVis); };
-  }, [refresh]);
+  }, [refresh, offline]);
 
   // ---- 音源の受け取り：まだ手元にない音源を順に受け取る（Z-05：進み具合を出す） ----
   const [downloads, setDownloads] = useState<Record<string, { name: string; pct: number; error: string | null }>>({});
@@ -131,19 +140,33 @@ export function SongScreen({ client, initial, me, onBack, onAuthError }: SongPro
     if (!asset || store.media.has(assetId) || loadingAssets.current.has(assetId)) return;
     loadingAssets.current.add(assetId);
     const set = (pct: number, error: string | null = null) => setDownloads((d) => ({ ...d, [assetId]: { name: asset.originalName, pct, error } }));
-    set(0);
     try {
-      const wav = await downloadAsset(client, initial.id, asset, (got, total) => set(Math.round((90 * got) / Math.max(1, total))));
-      const parsed = parseWav16(wav);
+      // 11章：まず端末に保存した分を見る。ハッシュが合わなければ取り直す（C-01）
+      let wav = await cache.getAsset(assetId, asset.sha256);
+      const fromCache = wav !== null;
+      if (!wav) {
+        if (offline) throw new Error('この端末に保存されていないので、通信できるまで鳴らせません。');
+        set(0);
+        wav = await downloadAsset(client, initial.id, asset, (got, total) => set(Math.round((90 * got) / Math.max(1, total))));
+        void cache.putAsset(assetId, asset.sha256, wav, initial.id);
+      } else {
+        void cache.putAsset(assetId, asset.sha256, wav, initial.id).catch(() => {}); // この曲でも使うと覚える
+      }
+      let peaks = fromCache ? await cache.getPeaks(assetId) : null;
+      if (!peaks) {
+        const parsed = parseWav16(wav);
+        peaks = buildPeaks(parsed.channels, parsed.sampleRate);
+        void cache.putPeaks(assetId, peaks);
+      }
       const buffer = await engine.decode(wav.slice().buffer);
-      store.setMedia(assetId, { buffer, peaks: buildPeaks(parsed.channels, parsed.sampleRate), wav });
+      store.setMedia(assetId, { buffer, peaks, wav });
       setDownloads((d) => { const { [assetId]: _x, ...rest } = d; void _x; return rest; });
     } catch (e) {
       set(0, e instanceof Error ? e.message : String(e));
     } finally {
       loadingAssets.current.delete(assetId);
     }
-  }, [client, initial.id, store, engine]);
+  }, [client, initial.id, store, engine, offline]);
   useEffect(() => {
     const missing = project.assets.filter((a) => a.state === 'ready' && !store.media.has(a.id) && !downloads[a.id]?.error);
     // 1つずつ順に（同時に出す通信は client が2本までに抑える）
@@ -233,6 +256,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError }: SongPro
         const up = await uploadAsset(client, project.id, prep, { clipId, trackId: job.trackId, startSec: start, name },
           (sent, total) => progress(50 + Math.round((48 * sent) / Math.max(1, total)), `送っています（${sent}/${total}）`));
         store.setMedia(up.assetId, media);
+        void cache.putAsset(up.assetId, prep.asset.sha256, prep.wav, project.id).then(() => cache.putPeaks(up.assetId, prep.peaks));
         store.setRemote(up.project);
         if (up.existing) toasts.push(`「${job.file.name}」と同じ音源がもうあったので、それを使いました。`);
       }
@@ -283,7 +307,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError }: SongPro
 
   return (
     <div className="app">
-      <SongHeader title={project.title} mode={client.mode} sendState={sendState} unsent={unsent} sendError={sendError ? errorText(sendError) : null}
+      <SongHeader title={project.title} mode={client.mode} offline={offline} sendState={sendState} unsent={unsent} sendError={sendError ? errorText(sendError) : null}
         onBack={() => { engine.stop(); onBack(); }} onRename={(title) => edit([{ type: 'renameProject', title }])}
         onRetry={() => store.retry()} onRefresh={() => void refresh(true)} />
       <TopBar

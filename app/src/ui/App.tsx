@@ -5,16 +5,21 @@ import type { ApiError, Project, Role } from '@chorus/shared';
 import { GAS_URL } from '../config';
 import { errorText, GasClient, LocalClient, type ApiClient } from '../storage/client';
 import { forgetKey, inAppBrowser, storedKey, takeKeyFromUrl } from '../storage/session';
+import { requestPersist } from '../storage/cache';
+
 import { SongList } from './SongList';
 import { SongScreen } from './SongScreen';
 
 type Me = { id: string; name: string; role: Role };
+const ME_KEY = 'chorus.me';
+const saveMe = (me: Me) => { try { localStorage.setItem(ME_KEY, JSON.stringify(me)); } catch { /* M-08 */ } };
+const savedMe = (): Me | null => { try { return JSON.parse(localStorage.getItem(ME_KEY) ?? 'null') as Me | null; } catch { return null; } };
 type State =
   | { kind: 'loading' }
   | { kind: 'needInvite'; reason: string | null }
   | { kind: 'error'; message: string }
   | { kind: 'list'; client: ApiClient; me: Me }
-  | { kind: 'song'; client: ApiClient; me: Me; project: Project };
+  | { kind: 'song'; client: ApiClient; me: Me; project: Project; offline: boolean };
 
 export function App() {
   const [state, setState] = useState<State>({ kind: 'loading' });
@@ -36,7 +41,9 @@ export function App() {
         client = await LocalClient.create(); // お試しモード
       }
       const r = await client.call('ping', {});
-      if (r.ok) setState({ kind: 'list', client, me: r.data.me });
+      if (r.ok) { saveMe(r.data.me); void requestPersist(); setState({ kind: 'list', client, me: r.data.me }); }
+      // 通信できない時は、前に入れた時の名前で一覧へ（保存した曲だけ再生できる。C-06）
+      else if ((r.error.code === 'network' || r.error.code === 'http' || r.error.code === 'not_json') && savedMe()) setState({ kind: 'list', client, me: savedMe()! });
       else if (r.error.code === 'bad_key' || r.error.code === 'revoked') kicked(r.error);
       else setState({ kind: 'error', message: errorText(r.error) });
     })();
@@ -48,9 +55,9 @@ export function App() {
     case 'needInvite': return <NeedInvite reason={state.reason} />;
     case 'list':
       return <SongList client={state.client} me={state.me} onAuthError={kicked}
-        onOpen={(project) => setState({ kind: 'song', client: state.client, me: state.me, project })} />;
+        onOpen={(project, offline) => setState({ kind: 'song', client: state.client, me: state.me, project, offline })} />;
     case 'song':
-      return <SongScreen key={state.project.id} client={state.client} initial={state.project} me={state.me}
+      return <SongScreen key={state.project.id} client={state.client} initial={state.project} me={state.me} offline={state.offline}
         onBack={() => setState({ kind: 'list', client: state.client, me: state.me })} onAuthError={kicked} />;
   }
 }

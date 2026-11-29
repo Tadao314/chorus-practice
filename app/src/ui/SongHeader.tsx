@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { SendState } from '../model/projectStore';
 
 export function SongHeader(p: {
-  title: string; mode: 'gas' | 'local'; sendState: SendState; unsent: number; sendError: string | null;
+  title: string; mode: 'gas' | 'local'; offline?: boolean; sendState: SendState; unsent: number; sendError: string | null;
   onBack: () => void; onRename: (t: string) => void; onRetry: () => void; onRefresh: () => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -18,7 +18,7 @@ export function SongHeader(p: {
             onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setDraft(null); }} />}
       <span className="spacer" />
       {p.mode === 'local' && <span className="badge">お試しモード（サーバーなし・読み込み直すと消えます）</span>}
-      {p.sendState === 'error' ? (
+      {p.offline ? <span className="save error">通信できません：この端末に保存した版を再生だけできます</span> : p.sendState === 'error' ? (
         <span className="save error">未送信 {p.unsent} 件（{p.sendError}）<button className="small" onClick={p.onRetry}>再送</button></span>
       ) : p.unsent > 0 ? <span className="save">保存中…</span> : <span className="save ok">保存済み</span>}
       <button onClick={p.onRefresh} title="他の人の変更をいま確かめる">更新</button>

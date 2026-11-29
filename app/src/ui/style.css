@@ -132,3 +132,5 @@ table.members { width: 100%; border-collapse: collapse; font-size: 14px; margin-
 table.members th, table.members td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 table.members tr.revoked td { color: var(--muted); text-decoration: line-through; }
 table.members tr.revoked td:last-child { text-decoration: none; }
+.notice { background: var(--on); color: #000; padding: 8px 12px; border-radius: 10px; font-size: 14px; }
+.modal-body > div { margin-bottom: 6px; }
