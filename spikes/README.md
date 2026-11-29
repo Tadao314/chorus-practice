@@ -8,7 +8,9 @@
 node spikes/serve.mjs      → http://localhost:5180/
 ```
 
-スマホの検証（V-03〜V-06・V-10・V-11）は https が必要なので、この `spikes/` を GitHub Pages で公開して開きます。
+公開版（スマホ・他のブラウザ用）：https://tadao314.github.io/chorus-practice/spikes/
+
+GAS の URL と合言葉は端末ごと・開いた場所ごとに保存されるので、公開版を開いた端末では最初に一度入れ直します。
 
 ## ページと手順
 
