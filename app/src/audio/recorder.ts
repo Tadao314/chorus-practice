@@ -1,6 +1,7 @@
 // 15章 録音（R-01・R-02）。再生と同じ AudioContext でマイクを録るので、時計がそろう。
 
 import workletUrl from './recorder.worklet.js?url';
+import { CLICK_GAP_SEC } from './latency';
 
 export type Take = { samples: Float32Array; sampleRate: number; firstSampleTime: number };
 
@@ -83,18 +84,22 @@ export class MicRecorder {
 /** 補正値の測定：スピーカーからクリックを5回鳴らして、同時に録る（R-03） */
 export async function recordClicks(ctx: AudioContext, rec: MicRecorder): Promise<{ take: Take; clickTimes: number[] }> {
   rec.start();
-  const t0 = ctx.currentTime + 0.4;
-  const clickTimes = [0, 0.6, 1.2, 1.8, 2.4].map((d) => t0 + d);
-  for (const t of clickTimes) {
-    const osc = ctx.createOscillator();
-    osc.frequency.value = 1000;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(0.9, t + 0.0005);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
-    osc.connect(g).connect(ctx.destination);
-    osc.start(t); osc.stop(t + 0.04);
+  const t0 = ctx.currentTime + 0.6; // 最初の 0.6 秒で雑音の大きさを見る
+  const clickTimes = [0, 1, 2, 3, 4].map((k) => t0 + k * CLICK_GAP_SEC);
+  // 小さいスピーカーでも出やすい 2kHz あたりに、立ち上がりのはっきりした短い音を重ねる
+  const len = Math.round(ctx.sampleRate * 0.03);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    const t = i / ctx.sampleRate;
+    d[i] = Math.exp(-t / 0.008) * (0.7 * Math.sin(2 * Math.PI * 2000 * t) + 0.3 * Math.sin(2 * Math.PI * 3100 * t));
   }
-  await new Promise((r) => setTimeout(r, (clickTimes[clickTimes.length - 1]! - ctx.currentTime + 0.6) * 1000));
+  for (const t of clickTimes) {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start(t);
+  }
+  await new Promise((r) => setTimeout(r, (clickTimes[clickTimes.length - 1]! - ctx.currentTime + 1.0) * 1000));
   return { take: await rec.stop(), clickTimes };
 }

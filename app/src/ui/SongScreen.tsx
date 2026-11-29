@@ -18,7 +18,7 @@ import { baseName, COMPRESSED_NOTE, fileToPcm, ImportError, pcmToAsset, takeToPc
 import { ImportJobs, type ImportJob } from './ImportJobs';
 import { DriveDialog } from './DriveDialog';
 import { fetchDriveFile } from '../storage/drive';
-import { initialCompensationSec, measureLatency, takeStartSec } from '../audio/latency';
+import { dbfs, initialCompensationSec, measureLatency, takeStartSec } from '../audio/latency';
 import { MicRecorder, recordClicks } from '../audio/recorder';
 import { loadRecSettings, RecordDialog, saveRecSettings, type RecSettings } from './RecordDialog';
 import { clampZoom, Timeline } from './Timeline';
@@ -364,9 +364,10 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         updateRec({ compensationMs: Math.round(r.latencySec * 1000), measured: true, measuredAt: new Date().toISOString(), device: rec.label() });
         toasts.push(`遅れは ${Math.round(r.latencySec * 1000)}ms でした（ばらつき ${(r.spreadSec * 1000).toFixed(1)}ms）。`);
       } else {
-        setRecMsg(r.reason === 'quiet'
-          ? '「ピッ」がマイクに届きませんでした。イヤホンを外し、スピーカーの音量を上げてもう一度試してください。'
-          : '測るたびに値がばらつきました。静かな所でもう一度試してください。');
+        const lv = `（マイク：${rec.label() || '不明'}／ピッの大きさ ${r.info.peaks.map((x) => dbfs(x)).join('・')} dB／静かな時 ${dbfs(r.info.noise)} dB）`;
+        setRecMsg((r.reason === 'quiet'
+          ? '「ピッ」がマイクに届きませんでした。スピーカーの音量を上げ、マイクをスピーカーに近づけてもう一度試してください。iPhone では、マイクを使う間は音が受話口（耳に当てる所）から小さく出ることがあります。うまく行かない時は、補正値を手で入れても録音できます。'
+          : '測るたびに値がばらつきました。静かな所でもう一度試してください。') + lv);
       }
     } catch (e) {
       setRecMsg(e instanceof Error ? e.message : String(e));
