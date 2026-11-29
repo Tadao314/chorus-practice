@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { assetDurationSec, sortTracks, type ApiError, type Op, type Project, type Role } from '@chorus/shared';
 import { PlaybackEngine, type EngineClip } from '../audio/engine';
+import { estimateBufferBytes, PHONE_BUFFER_WARN_BYTES } from '../audio/plan';
 import { DEFAULT_TRACK_MIX, loadLocal, onceFlag, saveLocal, type ProjectLocal } from '../model/localSettings';
 import { makeId, ProjectStore, type Sender } from '../model/projectStore';
 import { buildPeaks } from '../audio/analysis';
@@ -20,6 +21,7 @@ import { RULER_H, type View } from './timeline/draw';
 import { TopBar } from './TopBar';
 import { TrackHeaders } from './TrackHeaders';
 import { Downloads, SongHeader } from './SongHeader';
+import { isCoarsePointer, useCompact } from './useCompact';
 
 const MAX_TRACKS = 8; // N-03
 const POLL_MS = 15000; // B-15
@@ -34,6 +36,7 @@ export type SongProps = {
 export function SongScreen({ client, initial, me, onBack, onAuthError, offline = false }: SongProps) {
   const ME = me.name;
   const toasts = useToasts();
+  const compact = useCompact();
   const authErr = (e: ApiError) => { if (e.code === 'bad_key' || e.code === 'revoked') onAuthError(e); };
   const storeRef = useRef<ProjectStore | null>(null);
   if (!storeRef.current) {
@@ -132,6 +135,11 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
     return () => { stop(); document.removeEventListener('visibilitychange', onVis); };
   }, [refresh, offline]);
 
+  // ---- D-13・Z-03：スマホでは、開く前に重さを見積もって警告する ----
+  const [heavyOk, setHeavyOk] = useState(() => !isCoarsePointer()
+    || estimateBufferBytes(initial.assets.filter((a) => a.state === 'ready'), 48000) <= PHONE_BUFFER_WARN_BYTES);
+  const heavyMB = Math.round(estimateBufferBytes(project.assets.filter((a) => a.state === 'ready'), 48000) / 1048576);
+
   // ---- 音源の受け取り：まだ手元にない音源を順に受け取る（Z-05：進み具合を出す） ----
   const [downloads, setDownloads] = useState<Record<string, { name: string; pct: number; error: string | null }>>({});
   const loadingAssets = useRef(new Set<string>());
@@ -168,10 +176,11 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
     }
   }, [client, initial.id, store, engine, offline]);
   useEffect(() => {
+    if (!heavyOk) return;
     const missing = project.assets.filter((a) => a.state === 'ready' && !store.media.has(a.id) && !downloads[a.id]?.error);
     // 1つずつ順に（同時に出す通信は client が2本までに抑える）
     void missing.reduce((p, a) => p.then(() => fetchAsset(a.id)), Promise.resolve());
-  }, [project.assets, fetchAsset]);
+  }, [project.assets, fetchAsset, heavyOk]);
 
   // 初回だけの案内（U-05）
   useEffect(() => { if (onceFlag('mix-is-local')) toasts.push('音量・M（ミュート）・S（ソロ）・クリックは、この端末だけに効きます。他の人の聞こえ方は変わりません。', 'info', 7000); }, []);
@@ -311,7 +320,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         onBack={() => { engine.stop(); onBack(); }} onRename={(title) => edit([{ type: 'renameProject', title }])}
         onRetry={() => store.retry()} onRefresh={() => void refresh(true)} />
       <TopBar
-        playing={playing} interrupted={interrupted} pos={pos} bpm={bpm} timeSig={project.timeSig} local={settings}
+        compact={compact} playing={playing} interrupted={interrupted} pos={pos} bpm={bpm} timeSig={project.timeSig} local={settings}
         canUndo={canUndo} canRedo={canRedo}
         onPlay={() => void togglePlay()} onHome={() => seek(0)}
         onTempoDraft={setTempoDraft}
@@ -328,7 +337,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
       />
       <div className="main" ref={mainRef}>
         <TrackHeaders
-          tracks={tracks} trackH={trackH} mix={mixOf}
+          tracks={tracks} trackH={trackH} compact={compact} mix={mixOf}
           setMix={(id, m) => setLocal((l) => ({ ...l, tracks: { ...l.tracks, [id]: m } }))}
           onRename={(id, name) => edit([{ type: 'renameTrack', trackId: id, name }])}
           onMove={moveTrack}
@@ -355,11 +364,14 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         onMove={moveSelected} onNudge={nudge}
         onLock={(locked) => selected && edit([{ type: 'setClipLock', clipId: selected.id, locked }])}
         onRename={(name) => selected && edit([{ type: 'renameClip', clipId: selected.id, name }])}
-        onDelete={askDeleteClip} />
+        onDelete={askDeleteClip} compact={compact} />
       {interrupted && <div className="banner">音が止められました（電話・ほかのアプリなど）。「▶ 再開」を押すと続きから鳴ります。</div>}
       <Downloads items={downloads} onRetry={(id) => { setDownloads((d) => { const { [id]: _x, ...r } = d; void _x; return r; }); void fetchAsset(id); }} />
       <ImportJobs jobs={jobs} onRetry={retryJob} onClose={(id) => setJobs((js) => js.filter((j) => j.id !== id))} />
       <Toasts items={toasts.items} />
+      <ConfirmDialog open={!heavyOk} title="この曲はスマホでは重すぎるかもしれません" okLabel="それでも開く"
+        body={`音源をすべて読み込むと約${heavyMB}MBのメモリを使います（目安は800MBまで）。途中で止まったり、ページが読み込み直されたりすることがあります。PCで開くのがおすすめです。`}
+        onOk={() => setHeavyOk(true)} onCancel={() => { engine.stop(); onBack(); }} />
       <ConfirmDialog open={!!confirm} title={confirm?.title ?? ''} body={confirm?.body} okLabel={confirm?.ok ?? ''}
         onOk={() => { confirm?.run(); setConfirm(null); }} onCancel={() => setConfirm(null)} />
     </div>

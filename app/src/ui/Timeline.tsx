@@ -145,10 +145,31 @@ export function Timeline(p: Props) {
   };
   const rowAtY = (y: number) => Math.min(p.tracks.length - 1, Math.max(0, Math.floor((y - RULER_H) / p.trackH)));
 
+  /** 指の位置（2本指の拡大・縮小用。U-20） */
+  const touches = useRef(new Map<number, { x: number }>());
+  const pinch = useRef<{ a: number; b: number; dist0: number; zoom0: number; midSec: number } | null>(null);
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearPress = () => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } };
+
+  const cancelDrag = () => { clearPress(); drag.current = null; setPreview(null); setGuide(null); };
+
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
     const { x, y } = local(e);
-    canvasRef.current!.setPointerCapture(e.pointerId);
+    try { canvasRef.current!.setPointerCapture(e.pointerId); } catch { /* 取れなくても動く */ }
+    const touch = e.pointerType === 'touch';
+    if (touch) {
+      touches.current.set(e.pointerId, { x });
+      if (touches.current.size === 2) {
+        // 2本目の指：いまの操作をやめて、拡大・縮小に切り替える
+        cancelDrag();
+        const [a, b] = [...touches.current.entries()] as [[number, { x: number }], [number, { x: number }]];
+        const mid = (a[1].x + b[1].x) / 2;
+        pinch.current = { a: a[0], b: b[0], dist0: Math.max(20, Math.abs(a[1].x - b[1].x)), zoom0: p.view.pxPerSec, midSec: xToSec(p.view, mid) };
+        return;
+      }
+      if (touches.current.size > 2) return;
+    }
     if (y < RULER_H) {
       drag.current = { mode: 'seek', pointerId: e.pointerId };
       p.onSeek(Math.max(0, xToSec(p.view, x)));
@@ -157,11 +178,26 @@ export function Timeline(p: Props) {
     const hit = hitTest({ clips: drawClips(), view: p.view, trackH: p.trackH }, x, y);
     if (hit) {
       const clip = p.project.clips.find((c) => c.id === hit.clipId)!;
+      // U-19：指では、選んでいないクリップは長押しで選んでからでないと動かせない
+      if (touch && clip.id !== p.selectedId) {
+        drag.current = { mode: 'pan', pointerId: e.pointerId, x0: x, scroll0: p.view.scrollSec, moved: false };
+        clearPress();
+        pressTimer.current = setTimeout(() => {
+          pressTimer.current = null;
+          const d = drag.current;
+          if (!d || d.mode !== 'pan' || d.moved) return;
+          p.onSelect(clip.id);
+          navigator.vibrate?.(10);
+          // そのまま指を動かせばドラッグできる
+          drag.current = { mode: 'clip', clipId: clip.id, pointerId: e.pointerId, x0: x, y0: y, origStart: clip.startSec, origRow: rowOf(clip.trackId), moved: false, touch: true };
+        }, 450);
+        return;
+      }
       p.onSelect(clip.id);
       if (hit.kind === 'onset') {
         drag.current = { mode: 'onset', clipId: clip.id, assetId: clip.assetId, pointerId: e.pointerId, moved: false };
       } else {
-        drag.current = { mode: 'clip', clipId: clip.id, pointerId: e.pointerId, x0: x, y0: y, origStart: clip.startSec, origRow: rowOf(clip.trackId), moved: false, touch: e.pointerType === 'touch' };
+        drag.current = { mode: 'clip', clipId: clip.id, pointerId: e.pointerId, x0: x, y0: y, origStart: clip.startSec, origRow: rowOf(clip.trackId), moved: false, touch };
       }
       return;
     }
@@ -169,13 +205,23 @@ export function Timeline(p: Props) {
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { x, y } = local(e);
+    if (e.pointerType === 'touch' && touches.current.has(e.pointerId)) touches.current.set(e.pointerId, { x });
+    const pz = pinch.current;
+    if (pz) {
+      const a = touches.current.get(pz.a), b = touches.current.get(pz.b);
+      if (!a || !b) return;
+      const zoom = clampZoom(pz.zoom0 * (Math.max(20, Math.abs(a.x - b.x)) / pz.dist0));
+      const mid = (a.x + b.x) / 2;
+      p.setView(() => ({ pxPerSec: zoom, scrollSec: pz.midSec - mid / zoom }));
+      return;
+    }
     const d = drag.current;
     if (!d || d.pointerId !== e.pointerId) return;
-    const { x, y } = local(e);
     if (d.mode === 'seek') { p.onSeek(Math.max(0, xToSec(p.view, x))); return; }
     if (d.mode === 'pan') {
-      if (Math.abs(x - d.x0) > 3) d.moved = true;
-      p.setView((v) => ({ ...v, scrollSec: d.scroll0 - (x - d.x0) / v.pxPerSec }));
+      if (Math.abs(x - d.x0) > (e.pointerType === 'touch' ? 10 : 3)) { d.moved = true; clearPress(); }
+      if (d.moved) p.setView((v) => ({ ...v, scrollSec: d.scroll0 - (x - d.x0) / v.pxPerSec }));
       return;
     }
     const clip = p.project.clips.find((c) => c.id === d.clipId);
@@ -212,6 +258,9 @@ export function Timeline(p: Props) {
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    touches.current.delete(e.pointerId);
+    if (pinch.current) { if (touches.current.size < 2) pinch.current = null; drag.current = null; return; }
+    clearPress();
     const d = drag.current;
     if (!d || d.pointerId !== e.pointerId) return;
     drag.current = null;
