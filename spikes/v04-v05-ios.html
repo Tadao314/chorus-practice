@@ -12,9 +12,11 @@
 <button id="play">鳴らす</button>
 <button id="stop" class="sub">止める</button>
 <button id="copy" class="sub">結果をコピー</button>
+<button id="reset" class="sub">記録を消す</button>
 <div class="card">
   <b>V-04 の手順</b>：マナースイッチをオンにして「鳴らす」。チェックなし→ありの順に、聞こえたかを下で選びます。<br>
-  <label><input type="radio" name="heard" value="yes">聞こえた</label><label><input type="radio" name="heard" value="no">聞こえない</label>
+  チェックなし：<label><input type="radio" name="heardOff" value="yes">聞こえた</label><label><input type="radio" name="heardOff" value="no">聞こえない</label><br>
+  チェックあり：<label><input type="radio" name="heardOn" value="yes">聞こえた</label><label><input type="radio" name="heardOn" value="no">聞こえない</label>
   <br><b>V-05 の手順</b>：鳴らしたまま ①画面ロック→10秒→解除 ②ホームに戻る→10秒→戻る ③別アプリ→10秒→戻る。その間に音が続いたかを下に書きます。止まった区間はログの「時計が進まなかった」で分かります。<br>
   <input id="memo" placeholder="例：ロック中も鳴った／ホームで止まり、戻ると再開" style="width:100%">
 </div>
@@ -27,12 +29,14 @@ $('#has').textContent = has ? 'あり' : 'なし';
 $('#type').textContent = has ? navigator.audioSession.type : '-';
 $('#usePlayback').checked = lsGet('v04-playback', false);
 $('#usePlayback').onchange = (e) => { lsSet('v04-playback', e.target.checked); log('設定を変えました。読み込み直してください。'); };
-const events = [];
-const ev = (name, extra = {}) => { const e = { t: new Date().toISOString(), name, ctxTime: ctx?.currentTime ?? null, state: ctx?.state ?? null, ...extra }; events.push(e); log(name, extra); };
+const events = lsGet('v04-events', []);
+for (const n of ['heardOff', 'heardOn']) { const v = lsGet('v04-' + n, null); document.querySelectorAll(`input[name=${n}]`).forEach((r) => { if (r.value === v) r.checked = true; r.onchange = () => lsSet('v04-' + n, r.value); }); }
+$('#memo').value = lsGet('v04-memo', ''); $('#memo').oninput = () => lsSet('v04-memo', $('#memo').value);
+const ev = (name, extra = {}) => { const e = { t: new Date().toISOString(), name, ctxTime: ctx?.currentTime ?? null, state: ctx?.state ?? null, ...extra }; events.push(e); lsSet('v04-events', events.slice(-300)); log(name, extra); };
 wireCopy($('#copy'), () => JSON.stringify({
   test: 'V-04/V-05', env: envInfo(), usePlayback: $('#usePlayback').checked,
   sessionType: has ? navigator.audioSession.type : null,
-  heard: document.querySelector('input[name=heard]:checked')?.value ?? null, memo: $('#memo').value, events,
+  heardWithout: document.querySelector('input[name=heardOff]:checked')?.value ?? null, heardWith: document.querySelector('input[name=heardOn]:checked')?.value ?? null, memo: $('#memo').value, events,
 }, null, 1));
 
 let ctx = null, src = null, watch = null;
@@ -64,11 +68,13 @@ $('#play').onclick = async () => {
   watch = setInterval(() => {
     const w = performance.now(), c = ctx.currentTime;
     const dw = (w - lastWall) / 1000, dc = c - lastCtx;
-    if (dw > 1.8 || dc < dw * 0.8) ev('時計が進まなかった／タイマーが止まっていた', { wallSec: +dw.toFixed(1), audioSec: +dc.toFixed(1) });
+    // オーディオの時計が実時間の8割未満しか進んでいなければ、音が止まっていた（タイマーが間引かれただけなら記録しない）
+    if (dc < dw * 0.8) ev('音が止まっていた（オーディオの時計が進まない）', { wallSec: +dw.toFixed(1), audioSec: +dc.toFixed(1) });
     lastWall = w; lastCtx = c;
   }, 1000);
 };
 $('#stop').onclick = () => { if (src) { src.stop(); src = null; clearInterval(watch); ev('stop'); } };
+$('#reset').onclick = () => { for (const k of ['v04-events', 'v04-heardOff', 'v04-heardOn', 'v04-memo']) try { localStorage.removeItem(k); } catch {} location.reload(); };
 log('端末', envInfo());
 </script>
 </body></html>

@@ -19,7 +19,7 @@
 <pre class="log" id="log"></pre>
 <script type="module">
 import { $, makeLog, envInfo, wireCopy, lsGet, lsSet } from './lib/common.js';
-import { GasClient, randomBytes, toBase64 } from './lib/gas.js';
+import { GasClient, randomBytes, toBase64, normalizeGasUrl } from './lib/gas.js';
 const log = makeLog($('#log'));
 $('#url').value = lsGet('spike-gas-url', ''); $('#key').value = lsGet('spike-gas-key', '');
 $('#url').onchange = () => lsSet('spike-gas-url', $('#url').value.trim());
@@ -50,7 +50,8 @@ async function track(kind, c, action, args) {
 }
 
 $('#start').onclick = async () => {
-  const url = $('#url').value.trim(), key = $('#key').value.trim();
+  const url = normalizeGasUrl($('#url').value), key = $('#key').value.trim();
+  if (!url || !key) { alert('WebアプリのURL（…/exec）と合言葉を入れてください'); return; }
   const min = Number($('#min').value), people = Number($('#people').value), up = Number($('#up').value), writeEvery = Number($('#writeEvery').value);
   running = true; t0 = performance.now(); $('#start').disabled = true; $('#stop').disabled = false;
   for (const k of Object.keys(S)) delete S[k];

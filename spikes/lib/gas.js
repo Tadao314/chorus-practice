@@ -42,7 +42,11 @@ export class GasClient {
     } catch (e) {
       return { ok: false, error: { code: 'network', message: String(e) } };
     }
-    if (!res.ok) return { ok: false, error: { code: 'http', message: `HTTP ${res.status}`, body: text.slice(0, 300) } };
+    // 5xx・429 だけ一時的とみなしてやり直す。4xx（宛先違いなど）はやり直さない（B-08）
+    if (!res.ok) {
+      const transient = res.status >= 500 || res.status === 429;
+      return { ok: false, error: { code: transient ? 'http' : 'http_client', message: `HTTP ${res.status}`, body: text.slice(0, 300) } };
+    }
     try { return JSON.parse(text); }
     catch {
       // 混雑時は JSON でなく HTML のエラーページが返ることがある
@@ -50,6 +54,12 @@ export class GasClient {
       return { ok: false, error: { code: busy ? 'server_busy' : 'not_json', message: text.slice(0, 300) } };
     }
   }
+}
+
+/** 貼られた文字から GAS の Web アプリ URL（…/exec）だけを取り出す。見つからなければ null */
+export function normalizeGasUrl(s) {
+  const m = /https:\/\/script\.google\.com\/(?:a\/[^/]+\/)?macros\/s\/[\w-]+\/exec/.exec(String(s || ''));
+  return m ? m[0] : null;
 }
 
 export function randomBytes(n, seed = Date.now()) {

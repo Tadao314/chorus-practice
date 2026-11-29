@@ -21,14 +21,20 @@
 <pre class="log" id="log"></pre>
 <script type="module">
 import { $, makeLog, envInfo, wireCopy, lsGet, lsSet } from './lib/common.js';
-import { GasClient, randomBytes, toBase64, fromBase64, sha256hex } from './lib/gas.js';
+import { GasClient, randomBytes, toBase64, fromBase64, sha256hex, normalizeGasUrl } from './lib/gas.js';
 const log = makeLog($('#log'));
 const rows = [];
 wireCopy($('#copy'), () => JSON.stringify({ test: 'V-01..03', env: envInfo(), rows, log: log.lines }, null, 1));
 $('#url').value = lsGet('spike-gas-url', ''); $('#key').value = lsGet('spike-gas-key', '');
-$('#url').onchange = () => lsSet('spike-gas-url', $('#url').value.trim());
+$('#url').onchange = () => { const u = normalizeGasUrl($('#url').value); if (u) $('#url').value = u; lsSet('spike-gas-url', $('#url').value.trim()); };
 $('#key').onchange = () => lsSet('spike-gas-key', $('#key').value.trim());
-const client = () => new GasClient($('#url').value.trim(), $('#key').value.trim(), { onRetry: (a, e, w) => log(`やり直し ${a}: ${e.code} ${e.message?.slice(0, 80)} → ${w / 1000}秒後`) });
+const client = () => {
+  const url = normalizeGasUrl($('#url').value), key = $('#key').value.trim();
+  if (!url) { log('⚠ WebアプリのURLが入っていません（https://script.google.com/macros/s/…/exec の形）。'); alert('WebアプリのURLを入れてください（…/exec で終わるもの）'); return null; }
+  if (!key) { log('⚠ 合言葉が入っていません。'); alert('合言葉を入れてください'); return null; }
+  $('#url').value = url; lsSet('spike-gas-url', url); lsSet('spike-gas-key', key);
+  return new GasClient(url, key, { onRetry: (a, e, w) => log(`やり直し ${a}: ${e.code} ${e.message?.slice(0, 80)} → ${w / 1000}秒後`) });
+};
 const MB = 1024 * 1024;
 
 function render() {
@@ -57,7 +63,7 @@ async function roundTrip(c, mb, index, assetId) {
 }
 
 $('#v03').onclick = async () => {
-  const c = client(); log('端末', envInfo());
+  const c = client(); if (!c) return; log('端末', envInfo());
   const p = await c.call('ping');
   rows.push({ what: 'ping', ok: p.ok, ms: p.ms, tries: p.tries, note: p.ok ? p.data.serverTime : `${p.error.code}: ${p.error.message}` });
   log('ping', p); render();
@@ -65,7 +71,7 @@ $('#v03').onclick = async () => {
 };
 
 $('#v01').onclick = async () => {
-  const c = client(); const assetId = 'v01-' + Date.now().toString(36);
+  const c = client(); if (!c) return; const assetId = 'v01-' + Date.now().toString(36);
   const sizes = $('#sizes').value.split(',').map(Number).filter(Boolean);
   for (const mb of sizes) {
     const ok = await roundTrip(c, mb, sizes.indexOf(mb), assetId);
@@ -76,6 +82,6 @@ $('#v01').onclick = async () => {
   for (let i = 0; i < n; i++) { if (await roundTrip(c, 8, 100 + i, assetId)) pass++; log(`8MB 連続 ${i + 1}/${n}`); }
   if (n) { log(`8MB 連続：${pass}/${n} 成功`); rows.push({ what: `8MB×${n} 連続`, ok: pass === n, note: `${pass}/${n}` }); render(); }
 };
-$('#cleanup').onclick = async () => { const r = await client().call('cleanup'); log('片付け', r); };
+$('#cleanup').onclick = async () => { const c = client(); if (!c) return; const r = await c.call('cleanup'); log('片付け', r); };
 </script>
 </body></html>
