@@ -2,3 +2,6 @@ node_modules/
 dist/
 *.log
 .env*
+
+# 受付窓口のコードは船長が貼り付けるので、リポジトリに入れる
+!gas/dist/
