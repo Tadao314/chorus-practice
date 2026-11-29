@@ -10,7 +10,8 @@
   "dependencies": {
     "@chorus/shared": "*",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "@chorus/gas": "*"
   },
   "devDependencies": {
     "@types/react": "^19.3.3",

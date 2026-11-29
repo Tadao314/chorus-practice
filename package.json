@@ -4,15 +4,18 @@
   "type": "module",
   "workspaces": [
     "shared",
-    "app"
+    "app",
+    "gas"
   ],
   "scripts": {
     "dev": "npm run dev -w @chorus/app",
     "build": "npm run build -w @chorus/app",
     "test": "vitest run",
-    "typecheck": "tsc -p shared --noEmit && tsc -p app --noEmit"
+    "typecheck": "tsc -p shared --noEmit && tsc -p app --noEmit && tsc -p gas --noEmit",
+    "build:gas": "npm run build -w @chorus/gas"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
