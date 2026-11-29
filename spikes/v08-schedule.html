@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V-08 予約どおりに鳴るか</title><link rel="stylesheet" href="common.css"></head>
+<body>
+<p><a href="./">← 一覧へ</a></p>
+<h1>V-08 予約どおりに鳴るか（E-04・E-07・E-09）</h1>
+<p class="note">OfflineAudioContext で書き出し、音の頭のサンプル位置を数えます。音は出ません。合格：期待値との差が1サンプル以内。</p>
+<button id="run">オフライン検証を実行</button>
+<button id="rt" class="sub">先読みクリックを10秒鳴らす（音が出ます）</button>
+<button id="copy" class="sub">結果をコピー</button>
+<div id="table"></div>
+<pre class="log" id="log"></pre>
+<script type="module">
+import { $, makeLog, envInfo, wireCopy } from './lib/common.js';
+import { planClip, beatsBetween } from './lib/schedule.js';
+import { encodeWav16 } from './lib/wav.js';
+const log = makeLog($('#log'));
+const rows = [];
+wireCopy($('#copy'), () => JSON.stringify({ test: 'V-08', env: envInfo(), rows, log: log.lines }, null, 1));
+
+/** バッファ内の指定秒に1サンプルのインパルスがある音源 */
+function impulseBuffer(ctx, durSec, impulseSec) {
+  const b = ctx.createBuffer(1, Math.round(durSec * ctx.sampleRate), ctx.sampleRate);
+  b.getChannelData(0)[Math.round(impulseSec * ctx.sampleRate)] = 1;
+  return b;
+}
+function argmaxAbs(x) { let m = 0, i0 = -1; for (let i = 0; i < x.length; i++) { const a = Math.abs(x[i]); if (a > m) { m = a; i0 = i; } } return i0; }
+
+// 各ケース：クリップ（startSec, 長さ, 音源内のインパルス位置）を再生位置 p から鳴らす。
+// t0 はオフラインなので 0（実時間では currentTime+0.1）。期待位置＝(startSec + impulse - p) 秒。
+const CASES = [
+  { name: 'startSec=1.000 を0秒から', startSec: 1.0, dur: 1, imp: 0, p: 0 },
+  { name: 'startSec=1.000 を0.25秒から', startSec: 1.0, dur: 1, imp: 0, p: 0.25 },
+  { name: '途中から（p=1.5, 音源0.75秒目）', startSec: 1.0, dur: 1, imp: 0.75, p: 1.5 },
+  { name: '負のstartSec（−0.3, 音源0.3秒目）', startSec: -0.3, dur: 1, imp: 0.3, p: 0 },
+  { name: '負のstartSec を p=0.5 から', startSec: -0.3, dur: 2, imp: 1.3, p: 0.5 },
+  { name: 'T-08想定（1.700＋頭0.300）', startSec: 1.7, dur: 1, imp: 0.3, p: 0 },
+  { name: '端数（1.00001秒）', startSec: 1.00001, dur: 1, imp: 0, p: 0 },
+];
+
+async function clipCase(sr, c) {
+  const ctx = new OfflineAudioContext(1, Math.round(sr * 4), sr);
+  const src = ctx.createBufferSource();
+  src.buffer = impulseBuffer(ctx, c.dur, c.imp);
+  src.connect(ctx.destination);
+  const plan = planClip({ startSec: c.startSec, durSec: c.dur }, c.p, 0);
+  src.start(plan.when, plan.offset);
+  const out = (await ctx.startRendering()).getChannelData(0);
+  const got = argmaxAbs(out);
+  const exp = (c.startSec + c.imp - c.p) * sr;
+  return { got, exp };
+}
+
+// E-09：48kHz の WAV を decodeAudioData で別レートのコンテキストに読み込んでも、秒で持った位置がずれないか
+async function decodeCase(ctxRate) {
+  const sr = 48000, ch = new Float32Array(sr * 1);
+  ch[Math.round(0.3 * sr)] = 1; // 頭 0.300 秒の無音
+  const wav = encodeWav16([ch], sr);
+  const ctx = new OfflineAudioContext(1, Math.round(ctxRate * 4), ctxRate);
+  const buf = await ctx.decodeAudioData(wav);
+  const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+  const plan = planClip({ startSec: 1.7, durSec: buf.duration }, 0, 0);
+  src.start(plan.when, plan.offset);
+  const out = (await ctx.startRendering()).getChannelData(0);
+  return { got: argmaxAbs(out), exp: 2.0 * ctxRate, decodedRate: buf.sampleRate, decodedFrames: buf.length };
+}
+
+// E-07 のクリック音（余弦で始めて最初のサンプルから鳴る）
+function scheduleClick(ctx, dest, t, accent) {
+  const osc = ctx.createOscillator();
+  osc.setPeriodicWave(ctx.createPeriodicWave(new Float32Array([0, 1]), new Float32Array([0, 0])));
+  osc.frequency.value = accent ? 1600 : 1000;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.6, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
+  osc.connect(g).connect(dest);
+  osc.start(t); osc.stop(t + 0.035);
+}
+
+async function clickCase(sr) {
+  const bpm = 120, num = 4, len = 4.2;
+  const ctx = new OfflineAudioContext(1, Math.round(sr * len), sr);
+  const beats = beatsBetween(bpm, num, 0, 4.01);
+  for (const b of beats) scheduleClick(ctx, ctx.destination, b.sec, b.accent);
+  const out = (await ctx.startRendering()).getChannelData(0);
+  // 頭を探す：0.1秒以上の無音のあとで |x|>1e-3 を初めて超えた点
+  const res = [];
+  let quiet = sr; // 最初は無音扱い
+  for (let i = 0; i < out.length; i++) {
+    if (Math.abs(out[i]) > 1e-3) {
+      if (quiet >= 0.1 * sr) {
+        // 20ms の零交差から周波数を推定
+        let zc = 0; const n = Math.round(0.02 * sr);
+        for (let j = i + 1; j < i + n && j < out.length; j++) if ((out[j - 1] < 0) !== (out[j] < 0)) zc++;
+        res.push({ onset: i, freq: Math.round(zc / 2 / 0.02) });
+      }
+      quiet = 0;
+    } else quiet++;
+  }
+  return beats.map((b, idx) => ({ k: b.k, exp: b.sec * sr, got: res[idx]?.onset ?? null, freq: res[idx]?.freq ?? null, accent: b.accent }));
+}
+
+function render() {
+  const html = ['<table><tr><th>項目</th><th>レート</th><th>期待</th><th>実測</th><th>差</th><th>判定</th></tr>'];
+  for (const r of rows) html.push(`<tr><td>${r.name}</td><td>${r.sr}</td><td>${r.exp.toFixed(2)}</td><td>${r.got}</td><td>${r.diff.toFixed(2)}</td><td class="${r.pass ? 'ok' : 'ng'}">${r.pass ? '合格' : '不合格'}</td></tr>`);
+  html.push('</table>');
+  $('#table').innerHTML = html.join('');
+}
+function push(name, sr, exp, got, extra = {}) {
+  const diff = got == null ? NaN : got - exp;
+  const pass = Math.abs(diff) <= 1;
+  rows.push({ name, sr, exp, got, diff, pass, ...extra });
+  log(`${pass ? '合格' : '不合格'} ${name} @${sr}: 期待 ${exp.toFixed(2)} / 実測 ${got} / 差 ${diff.toFixed(2)}`, Object.keys(extra).length ? extra : '');
+}
+
+$('#run').onclick = async () => {
+  rows.length = 0; $('#run').disabled = true;
+  try {
+    for (const sr of [48000, 44100]) for (const c of CASES) { const r = await clipCase(sr, c); push(c.name, sr, r.exp, r.got); }
+    for (const rate of [48000, 44100]) {
+      const r = await decodeCase(rate);
+      push('48kHz WAV を decode → 1.700 に置く', rate, r.exp, r.got, { decodedRate: r.decodedRate, decodedFrames: r.decodedFrames });
+    }
+    for (const sr of [48000, 44100]) {
+      const cs = await clickCase(sr);
+      for (const c of cs) push(`クリック k=${c.k}${c.accent ? '（小節頭）' : ''} 推定${c.freq}Hz`, sr, c.exp, c.got, { freq: c.freq, accent: c.accent });
+      const accentOk = cs.every((c) => (c.accent ? c.freq > 1300 : c.freq < 1300));
+      log(`クリックの高低（小節頭だけ高い）: ${accentOk ? '合格' : '不合格'}`);
+    }
+    const ng = rows.filter((r) => !r.pass).length;
+    log(`終了：${rows.length}件中 不合格 ${ng}件`);
+  } catch (e) { log('エラー', String(e?.stack || e)); }
+  render(); $('#run').disabled = false;
+};
+
+// 実時間：E-07 先読み（25msごとに100ms先まで）。予約した時点で何ms余裕があったかを記録する。
+$('#rt').onclick = async () => {
+  $('#rt').disabled = true;
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  const ctx = new AudioContext();
+  await ctx.resume();
+  const LOOK = 0.1, TICK = 25, bpm = 120, num = 4, spb = 60 / bpm;
+  const t0 = ctx.currentTime + 0.1;
+  let k = 0; const margins = [];
+  const timer = setInterval(() => {
+    const horizon = ctx.currentTime + LOOK;
+    while (t0 + k * spb < horizon) {
+      const t = t0 + k * spb;
+      margins.push((t - ctx.currentTime) * 1000);
+      scheduleClick(ctx, ctx.destination, t, k % num === 0);
+      k++;
+    }
+  }, TICK);
+  log(`先読み開始 sampleRate=${ctx.sampleRate} baseLatency=${ctx.baseLatency ?? '-'} outputLatency=${ctx.outputLatency ?? '-'}`);
+  setTimeout(() => {
+    clearInterval(timer);
+    const min = Math.min(...margins), late = margins.filter((m) => m < 0).length;
+    const r = { beats: margins.length, minMarginMs: +min.toFixed(1), lateCount: late };
+    rows.push({ name: 'E-07 先読み 10秒', sr: ctx.sampleRate, exp: 0, got: late, diff: late, pass: late === 0, ...r });
+    log(`先読み終了: ${margins.length}拍, 最小の余裕 ${min.toFixed(1)}ms, 遅れた拍 ${late}`);
+    render(); ctx.close(); $('#rt').disabled = false;
+  }, 10000);
+};
+</script>
+</body></html>

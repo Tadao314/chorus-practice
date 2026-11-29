@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V-07 圧縮音源の頭</title><link rel="stylesheet" href="common.css"></head>
+<body>
+<p><a href="./">← 一覧へ</a></p>
+<h1>V-07 MP3などから変換したWAVの頭（I-04）</h1>
+<p class="note">試験音源は「0.500秒（48kHzで24000サンプル目）から1kHzの音が0.2秒、全体2.000秒（96000サンプル）」です。I-02 と同じく OfflineAudioContext(48000) の decodeAudioData で読み、音の頭の位置と長さを数えます。同じページを Chrome・Safari・Firefox で開き、結果を比べてください。</p>
+<button id="run">試験音源6種を調べる</button>
+<label>自分のファイル：<input type="file" id="file" accept="audio/*"></label>
+<button id="copy" class="sub">結果をコピー</button>
+<div id="table"></div>
+<pre class="log" id="log"></pre>
+<script type="module">
+import { $, makeLog, envInfo, wireCopy } from './lib/common.js';
+const log = makeLog($('#log'));
+const rows = [];
+wireCopy($('#copy'), () => JSON.stringify({ test: 'V-07', env: envInfo(), rows }, null, 1));
+const SR = 48000;
+
+async function analyze(name, bytes) {
+  const ctx = new OfflineAudioContext(1, 1, SR);
+  let buf;
+  try { buf = await ctx.decodeAudioData(bytes); }
+  catch (e) { rows.push({ name, error: String(e) }); log(`${name}: 読めませんでした ${e}`); return; }
+  // 全チャンネルの最大振幅で頭を探す
+  const n = buf.length; const mono = new Float32Array(n);
+  for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] = Math.max(mono[i], Math.abs(d[i])); }
+  const first = (th) => { for (let i = 0; i < n; i++) if (mono[i] > th) return i; return null; };
+  const r = {
+    name, sampleRate: buf.sampleRate, channels: buf.numberOfChannels, frames: n,
+    framesDiff: n - 96000,
+    onset01: first(0.01), onset10: first(0.1), onset50: first(0.5),
+  };
+  r.onsetDiff = r.onset10 == null ? null : r.onset10 - 24000;
+  r.onsetDiffMs = r.onsetDiff == null ? null : +(r.onsetDiff / SR * 1000).toFixed(3);
+  rows.push(r);
+  log(`${name}: 長さ ${n}（差 ${r.framesDiff}）/ 頭（>0.1）${r.onset10}（差 ${r.onsetDiff} = ${r.onsetDiffMs}ms）/ >0.01: ${r.onset01} / >0.5: ${r.onset50}`);
+}
+function render() {
+  const h = ['<table><tr><th>ファイル</th><th>長さ（期待96000）</th><th>頭 >0.01</th><th>頭 >0.1（期待24000）</th><th>ずれ</th></tr>'];
+  for (const r of rows) h.push(r.error ? `<tr><td>${r.name}</td><td colspan="4" class="ng">${r.error}</td></tr>` :
+    `<tr><td>${r.name}</td><td>${r.frames}（${r.framesDiff >= 0 ? '+' : ''}${r.framesDiff}）</td><td>${r.onset01}</td><td>${r.onset10}</td><td class="${Math.abs(r.onsetDiff) <= 1 ? 'ok' : 'ng'}">${r.onsetDiff} サンプル（${r.onsetDiffMs} ms）</td></tr>`);
+  $('#table').innerHTML = h.join('') + '</table>';
+}
+$('#run').onclick = async () => {
+  for (const f of ['head-0500ms.wav', 'head-0500ms.mp3', 'head-0500ms-noxing.mp3', 'head-0500ms.m4a', 'head-0500ms.aac', 'head-0500ms.ogg']) {
+    const res = await fetch('media/' + f);
+    await analyze(f, await res.arrayBuffer());
+  }
+  render();
+};
+$('#file').onchange = async (e) => { const f = e.target.files[0]; if (f) { await analyze('自分のファイル: ' + f.name, await f.arrayBuffer()); render(); } };
+</script>
+</body></html>

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V-10 端末への保存</title><link rel="stylesheet" href="common.css"></head>
+<body>
+<p><a href="./">← 一覧へ</a></p>
+<h1>V-10 端末への保存（IndexedDB・C-01〜C-05）</h1>
+<p class="note">手順：①「保存する」で音源相当のデータ（100MB×3＝300MB）を保存 → ② ブラウザを完全に終了して開き直す → ③ このページで「残っているか調べる」。SHA-256 の照合時間（C-01）も測ります。</p>
+<label>1件の大きさ <select id="size"><option value="50">50MB</option><option value="100" selected>100MB</option></select></label>
+<label>件数 <select id="count"><option>1</option><option selected>3</option><option>6</option></select></label><br>
+<button id="save">保存する</button>
+<button id="check">残っているか調べる</button>
+<button id="clear" class="sub">消す</button>
+<button id="copy" class="sub">結果をコピー</button>
+<pre class="log" id="log"></pre>
+<script type="module">
+import { $, makeLog, envInfo, wireCopy, lsGet, lsSet } from './lib/common.js';
+const log = makeLog($('#log'));
+const results = [];
+wireCopy($('#copy'), () => JSON.stringify({ test: 'V-10', env: envInfo(), results, log: log.lines }, null, 1));
+const MB = 1024 * 1024;
+
+function openDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('v10-spike', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('assets');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+function tx(db, mode, fn) {
+  return new Promise((res, rej) => {
+    const t = db.transaction('assets', mode); const s = t.objectStore('assets');
+    let out; const r = fn(s); if (r) r.onsuccess = () => (out = r.result);
+    t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  });
+}
+/** 圧縮で小さくならないよう、擬似乱数で埋める */
+function fill(bytes, seed) {
+  const u = new Uint32Array(bytes.buffer, 0, bytes.byteLength >>> 2);
+  let x = seed >>> 0 || 1;
+  for (let i = 0; i < u.length; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; u[i] = x; }
+}
+async function sha(buf) { const h = await crypto.subtle.digest('SHA-256', buf); return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join(''); }
+async function estimate() {
+  const e = await navigator.storage?.estimate?.();
+  return e ? { usageMB: +(e.usage / MB).toFixed(1), quotaMB: +(e.quota / MB).toFixed(0) } : null;
+}
+
+log('端末', envInfo());
+(async () => {
+  const persisted = await navigator.storage?.persisted?.();
+  log('persisted() =', persisted, '/ estimate =', await estimate());
+  const last = lsGet('v10-saved', null);
+  if (last) log('前回の保存記録（localStorage）:', last);
+})();
+
+$('#save').onclick = async () => {
+  const size = Number($('#size').value) * MB, count = Number($('#count').value);
+  $('#save').disabled = true;
+  try {
+    const persist = await navigator.storage?.persist?.();
+    log('persist() =', persist);
+    log('保存前', await estimate());
+    const db = await openDb(); const saved = [];
+    for (let i = 0; i < count; i++) {
+      const bytes = new Uint8Array(size); fill(bytes, 1234 + i);
+      const t1 = performance.now(); const hash = await sha(bytes); const tHash = performance.now() - t1;
+      const t2 = performance.now(); await tx(db, 'readwrite', (s) => s.put(bytes.buffer, 'asset-' + i)); const tPut = performance.now() - t2;
+      saved.push({ key: 'asset-' + i, bytes: size, hash });
+      log(`保存 asset-${i}: ${size / MB}MB, SHA-256 ${tHash.toFixed(0)}ms, 書き込み ${tPut.toFixed(0)}ms`);
+    }
+    db.close();
+    const rec = { at: new Date().toISOString(), items: saved };
+    lsSet('v10-saved', rec);
+    const after = await estimate();
+    log('保存後', after);
+    results.push({ step: 'save', persist, after, items: saved.length, totalMB: size * count / MB });
+    log('→ ここでブラウザを完全に終了し、開き直してから「残っているか調べる」を押してください。');
+  } catch (e) { log('保存エラー', String(e)); results.push({ step: 'save', error: String(e) }); }
+  $('#save').disabled = false;
+};
+
+$('#check').onclick = async () => {
+  const rec = lsGet('v10-saved', null);
+  if (!rec) { log('保存の記録がありません（localStorage ごと消えた可能性もあります）'); }
+  try {
+    const db = await openDb(); const out = [];
+    const keys = rec ? rec.items : [0, 1, 2, 3, 4, 5].map((i) => ({ key: 'asset-' + i }));
+    for (const it of keys) {
+      const t1 = performance.now(); const v = await tx(db, 'readonly', (s) => s.get(it.key)); const tGet = performance.now() - t1;
+      if (!v) { out.push({ key: it.key, present: false }); log(`${it.key}: ありません`); continue; }
+      const t2 = performance.now(); const h = await sha(v); const tHash = performance.now() - t2;
+      const ok = !it.hash || h === it.hash;
+      out.push({ key: it.key, present: true, hashOk: ok, getMs: Math.round(tGet), hashMs: Math.round(tHash) });
+      log(`${it.key}: 残っている / ハッシュ ${ok ? '一致' : '不一致'} / 読み出し ${tGet.toFixed(0)}ms / SHA-256 ${tHash.toFixed(0)}ms`);
+    }
+    db.close();
+    results.push({ step: 'check', savedAt: rec?.at ?? null, items: out, estimate: await estimate(), persisted: await navigator.storage?.persisted?.() });
+  } catch (e) { log('確認エラー', String(e)); }
+};
+
+$('#clear').onclick = async () => {
+  await new Promise((res) => { const r = indexedDB.deleteDatabase('v10-spike'); r.onsuccess = r.onerror = r.onblocked = res; });
+  try { localStorage.removeItem('v10-saved'); } catch {}
+  log('消しました', await estimate());
+};
+</script>
+</body></html>

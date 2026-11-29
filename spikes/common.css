@@ -1,0 +1,17 @@
+:root { --bg:#fafafa; --fg:#1d1d1f; --muted:#666; --line:#ddd; --ok:#1a7f37; --ng:#c62828; --btn:#2457c5; --card:#fff; }
+@media (prefers-color-scheme: dark) { :root { --bg:#16181c; --fg:#e8e8ea; --muted:#9aa; --line:#333; --ok:#4cc36b; --ng:#ff6b6b; --btn:#5b8cff; --card:#1f2228; } }
+* { box-sizing: border-box; }
+body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:17px/1.6 system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif; max-width:960px; }
+h1 { font-size:1.35em; margin:0 0 .3em; } h2 { font-size:1.1em; margin:1.2em 0 .4em; }
+p.note { color:var(--muted); margin:.3em 0; }
+a { color:var(--btn); }
+button { font:inherit; padding:10px 16px; margin:4px 6px 4px 0; border-radius:8px; border:0; background:var(--btn); color:#fff; min-height:44px; cursor:pointer; }
+button.sub { background:transparent; color:var(--btn); border:1px solid var(--btn); }
+button:disabled { opacity:.45; cursor:default; }
+input, select { font:inherit; padding:8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
+label { margin-right:12px; white-space:nowrap; }
+pre.log { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px; font:13px/1.45 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-all; max-height:55vh; overflow:auto; }
+table { border-collapse:collapse; width:100%; font-size:14px; background:var(--card); }
+th, td { border:1px solid var(--line); padding:4px 8px; text-align:left; }
+.ok { color:var(--ok); font-weight:600; } .ng { color:var(--ng); font-weight:600; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin:10px 0; }

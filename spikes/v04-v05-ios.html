@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V-04・V-05 iPhoneの音</title><link rel="stylesheet" href="common.css"></head>
+<body>
+<p><a href="./">← 一覧へ</a></p>
+<h1>V-04 マナーモード ／ V-05 画面ロック・アプリ切替</h1>
+<div class="card">
+  <div>navigator.audioSession：<b id="has"></b>　いまの種類：<b id="type"></b></div>
+  <label><input type="checkbox" id="usePlayback"> 鳴らす前に type = 'playback' を設定する（E-02）</label>
+  <p class="note">切り替えたらページを読み込み直してから「鳴らす」を押してください（設定は AudioContext を作る前に必要なため）。</p>
+</div>
+<button id="play">鳴らす</button>
+<button id="stop" class="sub">止める</button>
+<button id="copy" class="sub">結果をコピー</button>
+<div class="card">
+  <b>V-04 の手順</b>：マナースイッチをオンにして「鳴らす」。チェックなし→ありの順に、聞こえたかを下で選びます。<br>
+  <label><input type="radio" name="heard" value="yes">聞こえた</label><label><input type="radio" name="heard" value="no">聞こえない</label>
+  <br><b>V-05 の手順</b>：鳴らしたまま ①画面ロック→10秒→解除 ②ホームに戻る→10秒→戻る ③別アプリ→10秒→戻る。その間に音が続いたかを下に書きます。止まった区間はログの「時計が進まなかった」で分かります。<br>
+  <input id="memo" placeholder="例：ロック中も鳴った／ホームで止まり、戻ると再開" style="width:100%">
+</div>
+<pre class="log" id="log"></pre>
+<script type="module">
+import { $, makeLog, envInfo, wireCopy, lsGet, lsSet } from './lib/common.js';
+const log = makeLog($('#log'));
+const has = 'audioSession' in navigator;
+$('#has').textContent = has ? 'あり' : 'なし';
+$('#type').textContent = has ? navigator.audioSession.type : '-';
+$('#usePlayback').checked = lsGet('v04-playback', false);
+$('#usePlayback').onchange = (e) => { lsSet('v04-playback', e.target.checked); log('設定を変えました。読み込み直してください。'); };
+const events = [];
+const ev = (name, extra = {}) => { const e = { t: new Date().toISOString(), name, ctxTime: ctx?.currentTime ?? null, state: ctx?.state ?? null, ...extra }; events.push(e); log(name, extra); };
+wireCopy($('#copy'), () => JSON.stringify({
+  test: 'V-04/V-05', env: envInfo(), usePlayback: $('#usePlayback').checked,
+  sessionType: has ? navigator.audioSession.type : null,
+  heard: document.querySelector('input[name=heard]:checked')?.value ?? null, memo: $('#memo').value, events,
+}, null, 1));
+
+let ctx = null, src = null, watch = null;
+document.addEventListener('visibilitychange', () => ev('visibility:' + document.visibilityState));
+addEventListener('pagehide', () => ev('pagehide')); addEventListener('pageshow', (e) => ev('pageshow', { persisted: e.persisted }));
+addEventListener('blur', () => ev('blur')); addEventListener('focus', () => ev('focus'));
+
+/** 2秒ごとに「ド・ミ・ソ」が鳴るループ音源 */
+function loopBuffer(c) {
+  const sr = c.sampleRate, b = c.createBuffer(1, sr * 2, sr), d = b.getChannelData(0);
+  [523.25, 659.25, 783.99].forEach((f, n) => {
+    const s0 = Math.round(n * 0.35 * sr);
+    for (let i = 0; i < 0.3 * sr; i++) d[s0 + i] += 0.3 * Math.sin(2 * Math.PI * f * i / sr) * Math.exp(-i / (0.12 * sr));
+  });
+  return b;
+}
+
+$('#play').onclick = async () => {
+  if (src) return;
+  if (has && $('#usePlayback').checked) { navigator.audioSession.type = 'playback'; }
+  if (has) { $('#type').textContent = navigator.audioSession.type; navigator.audioSession.onstatechange = () => ev('audioSession:' + navigator.audioSession.state); }
+  ctx = ctx || new AudioContext();
+  ctx.onstatechange = () => ev('ctx:' + ctx.state);
+  await ctx.resume();
+  src = ctx.createBufferSource(); src.buffer = loopBuffer(ctx); src.loop = true; src.connect(ctx.destination); src.start();
+  ev('play', { sessionType: has ? navigator.audioSession.type : null });
+  // 1秒ごとにオーディオ時計の進みを見る。実時間と比べて進んでいなければ止まっていた。
+  let lastWall = performance.now(), lastCtx = ctx.currentTime;
+  watch = setInterval(() => {
+    const w = performance.now(), c = ctx.currentTime;
+    const dw = (w - lastWall) / 1000, dc = c - lastCtx;
+    if (dw > 1.8 || dc < dw * 0.8) ev('時計が進まなかった／タイマーが止まっていた', { wallSec: +dw.toFixed(1), audioSec: +dc.toFixed(1) });
+    lastWall = w; lastCtx = c;
+  }, 1000);
+};
+$('#stop').onclick = () => { if (src) { src.stop(); src = null; clearInterval(watch); ev('stop'); } };
+log('端末', envInfo());
+</script>
+</body></html>

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V-06 スマホのメモリ</title><link rel="stylesheet" href="common.css"></head>
+<body>
+<p><a href="./">← 一覧へ</a></p>
+<h1>V-06 スマホのメモリ（E-11・N-03）</h1>
+<p class="note">本番と同じ流れ（48kHz・16bitのWAVを作る → decodeAudioData → AudioBuffer）で、指定の規模を全部メモリに載せて同時に鳴らします。途中でページが落ちたら、開き直した時に「前回どこで落ちたか」を出します。</p>
+<label>長さ <select id="min"><option value="4" selected>4分</option><option value="10">10分</option><option value="1">1分</option></select></label>
+<label>トラック <select id="tracks"><option>4</option><option selected>7</option><option>8</option></select></label>
+<label>チャンネル <select id="ch"><option value="1" selected>モノラル</option><option value="2">ステレオ</option></select></label><br>
+<button id="load">読み込んで鳴らす</button>
+<button id="seek" class="sub" disabled>途中（残り20秒）へ</button>
+<button id="stop" class="sub" disabled>止める</button>
+<button id="copy" class="sub">結果をコピー</button>
+<div class="card" id="status">待機中</div>
+<pre class="log" id="log"></pre>
+<script type="module">
+import { $, makeLog, envInfo, wireCopy, lsGet, lsSet } from './lib/common.js';
+import { encodeWav16 } from './lib/wav.js';
+import { planClip } from './lib/schedule.js';
+const log = makeLog($('#log'));
+const result = { test: 'V-06', env: envInfo(), runs: [] };
+wireCopy($('#copy'), () => JSON.stringify(result, null, 1));
+const prev = lsGet('v06-progress', null);
+if (prev && !prev.done) { log('⚠ 前回は途中で終わっています（落ちた可能性）:', prev); result.previousCrash = prev; }
+log('端末', result.env);
+
+let playGen = 0, ctx = null, buffers = [], nodes = [], startedAt = 0, startPos = 0, raf = 0, run = null;
+const mem = () => performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + 'MB（JSヒープ）' : '（このブラウザでは取れません）';
+
+function makeTrack(i, frames, nch, sr) {
+  // 合唱のパートらしく、トラックごとに違う高さの持続音＋小さなノイズ
+  const f = 220 * Math.pow(2, i / 7);
+  const chans = [];
+  for (let c = 0; c < nch; c++) {
+    const d = new Float32Array(frames);
+    let seed = 1 + i * 7 + c;
+    for (let n = 0; n < frames; n++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      d[n] = 0.05 * Math.sin(2 * Math.PI * f * n / sr) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 0.25 * n / sr)) + 0.002 * (seed / 4294967296 - 0.5);
+    }
+    chans.push(d);
+  }
+  return chans;
+}
+
+function play(p) {
+  const gen = ++playGen;
+  for (const n of nodes) try { n.stop(); } catch {}
+  nodes = [];
+  const t0 = ctx.currentTime + 0.1;
+  for (const b of buffers) {
+    const pl = planClip({ startSec: 0, durSec: b.duration }, p, t0);
+    if (!pl) continue;
+    const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(pl.when, pl.offset); nodes.push(s);
+  }
+  startedAt = t0; startPos = p;
+  nodes[0].onended = () => {
+    if (gen !== playGen) return; // 止めた・移動したときの ended は数えない
+    log('最後まで再生しました'); run.playedToEnd = true; lsSet('v06-progress', { ...run, done: true }); };
+}
+
+$('#load').onclick = async () => {
+  const min = Number($('#min').value), nt = Number($('#tracks').value), nch = Number($('#ch').value);
+  $('#load').disabled = true;
+  run = { min, tracks: nt, channels: nch, loaded: 0, at: new Date().toISOString(), done: false };
+  result.runs.push(run);
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  ctx = new AudioContext(); await ctx.resume();
+  run.ctxRate = ctx.sampleRate;
+  const sr = 48000, frames = Math.round(min * 60 * sr);
+  const t1 = performance.now();
+  try {
+    for (let i = 0; i < nt; i++) {
+      lsSet('v06-progress', { ...run, stage: `トラック${i + 1}を読み込み中` });
+      $('#status').textContent = `トラック ${i + 1}/${nt} を作成・読み込み中… ${mem()}`;
+      await new Promise((r) => setTimeout(r, 30));
+      let wav = encodeWav16(makeTrack(i, frames, nch, sr), sr);
+      const b = await ctx.decodeAudioData(wav); wav = null;
+      buffers.push(b); run.loaded = i + 1;
+      log(`トラック${i + 1}: ${b.numberOfChannels}ch ${b.length}フレーム @${b.sampleRate}Hz / ${mem()}`);
+    }
+    run.loadSec = +((performance.now() - t1) / 1000).toFixed(1);
+    run.estimatedBufferMB = Math.round(buffers.reduce((a, b) => a + b.length * b.numberOfChannels * 4, 0) / 1048576);
+    log(`読み込み完了 ${run.loadSec}秒 / AudioBuffer 合計 約${run.estimatedBufferMB}MB / ${mem()}`);
+    lsSet('v06-progress', { ...run, stage: '再生中' });
+    play(0);
+    $('#seek').disabled = $('#stop').disabled = false;
+    const tick = () => {
+      const pos = startPos + Math.max(0, ctx.currentTime - startedAt);
+      $('#status').textContent = `再生中 ${Math.floor(pos / 60)}:${(pos % 60).toFixed(1).padStart(4, '0')} / ${min}:00　${mem()}`;
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (e) {
+    run.error = String(e); log('エラー', String(e)); lsSet('v06-progress', { ...run, done: true });
+    $('#status').textContent = 'エラー：' + e;
+  }
+};
+$('#seek').onclick = () => { const end = buffers[0].duration; play(end - 20); log('残り20秒へ移動'); };
+$('#stop').onclick = () => {
+  playGen++;
+  for (const n of nodes) try { n.stop(); } catch {}
+  cancelAnimationFrame(raf); $('#status').textContent = '止めました';
+  lsSet('v06-progress', { ...run, done: true, stoppedByUser: true });
+};
+</script>
+</body></html>

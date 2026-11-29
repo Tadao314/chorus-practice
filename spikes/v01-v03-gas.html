@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V-01〜V-03 GASの大きさと通信</title><link rel="stylesheet" href="common.css"></head>
+<body>
+<p><a href="./">← 一覧へ</a></p>
+<h1>V-01・V-02 GASの受け取り／返せる大きさ ／ V-03 ブラウザからのPOST</h1>
+<div class="card">
+  <label>WebアプリのURL <input id="url" style="width:100%" placeholder="https://script.google.com/macros/s/…/exec"></label><br>
+  <label>合言葉（SPIKE_KEY） <input id="key" style="width:100%" type="password"></label>
+  <p class="note">この2つはこの端末のこのページにだけ保存されます。</p>
+</div>
+<h2>V-03（全ブラウザ・スマホで）</h2>
+<button id="v03">ping と 1MB の putPart / getPart</button>
+<h2>V-01・V-02（PCで1回）</h2>
+<label>大きさ（バイナリのMB） <input id="sizes" value="2,4,8,16,32"></label>
+<label>8MBの連続回数 <input id="repeat" value="10" size="3"></label><br>
+<button id="v01">大きさを順に試す</button>
+<button id="cleanup" class="sub">試作のパーツを片付ける</button>
+<button id="copy" class="sub">結果をコピー</button>
+<div id="table"></div>
+<pre class="log" id="log"></pre>
+<script type="module">
+import { $, makeLog, envInfo, wireCopy, lsGet, lsSet } from './lib/common.js';
+import { GasClient, randomBytes, toBase64, fromBase64, sha256hex } from './lib/gas.js';
+const log = makeLog($('#log'));
+const rows = [];
+wireCopy($('#copy'), () => JSON.stringify({ test: 'V-01..03', env: envInfo(), rows, log: log.lines }, null, 1));
+$('#url').value = lsGet('spike-gas-url', ''); $('#key').value = lsGet('spike-gas-key', '');
+$('#url').onchange = () => lsSet('spike-gas-url', $('#url').value.trim());
+$('#key').onchange = () => lsSet('spike-gas-key', $('#key').value.trim());
+const client = () => new GasClient($('#url').value.trim(), $('#key').value.trim(), { onRetry: (a, e, w) => log(`やり直し ${a}: ${e.code} ${e.message?.slice(0, 80)} → ${w / 1000}秒後`) });
+const MB = 1024 * 1024;
+
+function render() {
+  const h = ['<table><tr><th>試験</th><th>大きさ</th><th>結果</th><th>時間</th><th>回数</th><th>メモ</th></tr>'];
+  for (const r of rows) h.push(`<tr><td>${r.what}</td><td>${r.mb ?? ''}</td><td class="${r.ok ? 'ok' : 'ng'}">${r.ok ? '成功' : '失敗'}</td><td>${r.ms ? (r.ms / 1000).toFixed(1) + '秒' : ''}</td><td>${r.tries ?? ''}</td><td>${r.note ?? ''}</td></tr>`);
+  $('#table').innerHTML = h.join('') + '</table>';
+}
+
+async function roundTrip(c, mb, index, assetId) {
+  const bytes = randomBytes(Math.round(mb * MB), 99 + index);
+  const hash = await sha256hex(bytes);
+  const b64 = toBase64(bytes);
+  const put = await c.call('putPart', { assetId, index, base64: b64 });
+  const putOk = put.ok && put.data.sha256 === hash;
+  rows.push({ what: 'putPart', mb, ok: putOk, ms: put.ms, tries: put.tries, note: put.ok ? `Base64 ${(b64.length / MB).toFixed(1)}MB / サーバー${put.data.serverMs}ms` + (putOk ? '' : ' ハッシュ不一致') : `${put.error.code}: ${put.error.message?.slice(0, 120)}` });
+  log('putPart', mb + 'MB', putOk ? '成功' : '失敗', put.ok ? put.data : put.error, `${(put.ms / 1000).toFixed(1)}秒`);
+  render();
+  if (!put.ok) return false;
+  const get = await c.call('getPart', { assetId, index });
+  let getOk = false;
+  if (get.ok) getOk = (await sha256hex(fromBase64(get.data.base64))) === hash;
+  rows.push({ what: 'getPart', mb, ok: getOk, ms: get.ms, tries: get.tries, note: get.ok ? `サーバー${get.data.serverMs}ms` + (getOk ? '' : ' ハッシュ不一致') : `${get.error.code}: ${get.error.message?.slice(0, 120)}` });
+  log('getPart', mb + 'MB', getOk ? '成功' : '失敗', get.ok ? { bytes: get.data.bytes, serverMs: get.data.serverMs } : get.error, `${(get.ms / 1000).toFixed(1)}秒`);
+  render();
+  return putOk && getOk;
+}
+
+$('#v03').onclick = async () => {
+  const c = client(); log('端末', envInfo());
+  const p = await c.call('ping');
+  rows.push({ what: 'ping', ok: p.ok, ms: p.ms, tries: p.tries, note: p.ok ? p.data.serverTime : `${p.error.code}: ${p.error.message}` });
+  log('ping', p); render();
+  if (p.ok) await roundTrip(c, 1, 0, 'v03-' + Math.random().toString(36).slice(2, 8));
+};
+
+$('#v01').onclick = async () => {
+  const c = client(); const assetId = 'v01-' + Date.now().toString(36);
+  const sizes = $('#sizes').value.split(',').map(Number).filter(Boolean);
+  for (const mb of sizes) {
+    const ok = await roundTrip(c, mb, sizes.indexOf(mb), assetId);
+    if (!ok) { log(`${mb}MB で失敗。ここより大きいものは試しません。`); break; }
+  }
+  const n = Number($('#repeat').value) || 0;
+  let pass = 0;
+  for (let i = 0; i < n; i++) { if (await roundTrip(c, 8, 100 + i, assetId)) pass++; log(`8MB 連続 ${i + 1}/${n}`); }
+  if (n) { log(`8MB 連続：${pass}/${n} 成功`); rows.push({ what: `8MB×${n} 連続`, ok: pass === n, note: `${pass}/${n}` }); render(); }
+};
+$('#cleanup').onclick = async () => { const r = await client().call('cleanup'); log('片付け', r); };
+</script>
+</body></html>
