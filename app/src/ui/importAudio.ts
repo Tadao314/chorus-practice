@@ -15,7 +15,7 @@ export class ImportError extends Error {}
 
 const yieldToUi = () => new Promise((r) => setTimeout(r, 0));
 
-export type Pcm = { channels: Float32Array[]; madeMono: boolean; compressed: boolean; originalName: string };
+export type Pcm = { channels: Float32Array[]; madeMono: boolean; compressed: boolean; originalName: string; source?: 'upload' | 'recording' };
 
 /** ファイル → 48kHz の PCM（チャンネル整理済み） */
 export async function fileToPcm(file: File, progress: Progress): Promise<Pcm> {
@@ -67,6 +67,7 @@ export async function pcmToAsset(pcm: Pcm, memberName: string, progress: Progres
     frames: pcm.channels[0]?.length ?? 0,
     onsetSec,
     sourceWasCompressed: pcm.compressed,
+    source: pcm.source ?? 'upload',
     sha256,
     parts: [], // 作業順 6 で分割して送ったあとに埋まる
     state: 'ready', // 作業順 6 からは 'uploading' で始め、commitAsset で 'ready'
@@ -77,7 +78,7 @@ export async function pcmToAsset(pcm: Pcm, memberName: string, progress: Progres
 }
 
 /** OfflineAudioContext で別のサンプルレートへ変換する（decodeAudioData と同じ仕組みに任せる） */
-async function resampleTo(raw: RawPcm, rate: number, Offline: typeof OfflineAudioContext): Promise<AudioBuffer> {
+export async function resampleTo(raw: RawPcm, rate: number, Offline: typeof OfflineAudioContext): Promise<AudioBuffer> {
   const nch = raw.channels.length, frames = raw.channels[0]?.length ?? 0;
   if (frames === 0) throw new ImportError('音が入っていません。');
   if (raw.sampleRate === rate) {
@@ -93,6 +94,13 @@ async function resampleTo(raw: RawPcm, rate: number, Offline: typeof OfflineAudi
   raw.channels.forEach((ch, i) => b.copyToChannel(ch as Float32Array<ArrayBuffer>, i));
   src.buffer = b; src.connect(ctx.destination); src.start(0);
   return ctx.startRendering();
+}
+
+/** 録音（15章）を、取り込みの後半（PCM→共有）に渡せる形にする。48kHz でなければ変換する（R-05） */
+export async function takeToPcm(samples: Float32Array, sampleRate: number, name: string): Promise<Pcm> {
+  const Offline = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+  const ch = sampleRate === TARGET_RATE ? samples : (await resampleTo({ sampleRate, channels: [samples] }, TARGET_RATE, Offline)).getChannelData(0);
+  return { channels: [ch], madeMono: false, compressed: false, originalName: name, source: 'recording' };
 }
 
 /** U-10・I-04 の注意 */

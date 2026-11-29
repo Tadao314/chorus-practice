@@ -197,6 +197,7 @@ const handlers: Handlers = {
       asset = {
         id: aid, originalName: String(m.originalName).slice(0, 200), sampleRate: 48000, channels: m.channels, frames: m.frames,
         onsetSec: m.onsetSec, sourceWasCompressed: !!m.sourceWasCompressed, sha256: m.sha256, parts, state: 'ready',
+        source: m.source === 'recording' ? 'recording' : 'upload',
         createdAt: pending.createdAt, createdBy: pending.createdBy,
       };
     }

@@ -37,6 +37,8 @@ export type Asset = {
   sha256: string;
   parts: AssetPart[];
   state: 'uploading' | 'ready';
+  /** R-06：貼ったファイルか、アプリで録音したものか（無ければ upload） */
+  source?: 'upload' | 'recording';
   createdAt: string;
   createdBy: string;
 };

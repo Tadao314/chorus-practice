@@ -21,7 +21,7 @@ export async function uploadAsset(
     projectId,
     meta: {
       originalName: a.originalName, channels: a.channels, frames: a.frames, onsetSec: a.onsetSec,
-      sourceWasCompressed: a.sourceWasCompressed, sha256: a.sha256, bytes: prep.wav.length, partCount: parts.length,
+      sourceWasCompressed: a.sourceWasCompressed, sha256: a.sha256, source: a.source ?? 'upload', bytes: prep.wav.length, partCount: parts.length,
     },
   });
   if (!begin.ok) throw new TransferError(errorText(begin.error));

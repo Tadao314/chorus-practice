@@ -14,10 +14,13 @@ import * as cache from '../storage/cache';
 import { buildTargets, clipAnchors, findSnap } from '../snap/snap';
 import { ClipPanel } from './ClipPanel';
 import { ConfirmDialog, Toasts, useToasts } from './common';
-import { baseName, COMPRESSED_NOTE, fileToPcm, ImportError, pcmToAsset } from './importAudio';
+import { baseName, COMPRESSED_NOTE, fileToPcm, ImportError, pcmToAsset, takeToPcm } from './importAudio';
 import { ImportJobs, type ImportJob } from './ImportJobs';
 import { DriveDialog } from './DriveDialog';
 import { fetchDriveFile } from '../storage/drive';
+import { initialCompensationSec, measureLatency, takeStartSec } from '../audio/latency';
+import { MicRecorder, recordClicks } from '../audio/recorder';
+import { loadRecSettings, RecordDialog, saveRecSettings, type RecSettings } from './RecordDialog';
 import { clampZoom, Timeline } from './Timeline';
 import { RULER_H, type View } from './timeline/draw';
 import { TopBar } from './TopBar';
@@ -39,6 +42,8 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
   const ME = me.name;
   const toasts = useToasts();
   const compact = useCompact();
+  const recordingRef = useRef<unknown>(null);
+  const stopRecordingRef = useRef<(() => Promise<void>) | null>(null);
   const authErr = (e: ApiError) => { if (e.code === 'bad_key' || e.code === 'revoked') onAuthError(e); };
   const storeRef = useRef<ProjectStore | null>(null);
   if (!storeRef.current) {
@@ -189,6 +194,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
 
   const edit = (ops: Op[]) => store.edit(ops);
   const togglePlay = async () => {
+    if (recordingRef.current) { void stopRecordingRef.current?.(); return; } // 録音中は録音を止める
     try {
       if (engine.playing) engine.stop();
       else { setInterrupted(false); await engine.play(); }
@@ -248,17 +254,18 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         });
         from = 20;
       }
-      if (!file) throw new ImportError('取り込むものがありません。');
+      if (!file && !job.recorded) throw new ImportError('取り込むものがありません。');
       const span = 50 - from;
       const half = (pct: number, step: string) => progress(from + Math.round((pct * span) / 100), step); // 変換で 〜50%、送るので 50〜98%
-      const pcm = await fileToPcm(file, half);
+      const pcm = job.recorded ? job.recorded.pcm : await fileToPcm(file!, half); // R-05：録音は後半（PCM→共有）だけ通す
+      const fileName = file?.name ?? job.name;
       const prep = await pcmToAsset(pcm, ME, half);
       // 再生用に読む（E-09：変換後の WAV を、この端末のレートで）
       const same = store.getSnapshot().project.assets.find((a) => a.sha256 === prep.asset.sha256 && a.state === 'ready' && store.media.has(a.id));
       const media = same ? store.media.get(same.id)! : { buffer: await engine.decode(prep.wav.slice().buffer), peaks: prep.peaks, wav: prep.wav };
       const durAsset = same ?? prep.asset;
-      let start = 0;
-      if (job.dropSec !== null) {
+      let start = job.recorded ? job.recorded.startSec : 0;
+      if (job.dropSec !== null && !job.recorded) {
         start = job.dropSec;
         const project = store.getSnapshot().project;
         const anchors = clipAnchors(start, assetDurationSec(durAsset), durAsset.onsetSec, settings.snap);
@@ -270,10 +277,10 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         if (r) { start += r.deltaSec; toasts.push(`吸い付き：${r.label}`); }
       }
       const clipId = makeId('c_');
-      const name = baseName(file.name);
+      const name = baseName(fileName);
       if (same) {
         // I-10：同じ曲に同じ音源があれば、送らずにそれを使う
-        toasts.push(`「${file.name}」と同じ音源がもうあるので、それを使いました。`);
+        toasts.push(`「${fileName}」と同じ音源がもうあるので、それを使いました。`);
         edit([{ type: 'addClip', clip: { id: clipId, trackId: job.trackId, assetId: same.id, startSec: start, locked: false, name } }]);
       } else {
         // I-09：分けて送り、確定してクリップを作る。確定するまで他の人には見えない
@@ -282,7 +289,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         store.setMedia(up.assetId, media);
         void cache.putAsset(up.assetId, prep.asset.sha256, prep.wav, project.id).then(() => cache.putPeaks(up.assetId, prep.peaks));
         store.setRemote(up.project);
-        if (up.existing) toasts.push(`「${file.name}」と同じ音源がもうあったので、それを使いました。`);
+        if (up.existing) toasts.push(`「${fileName}」と同じ音源がもうあったので、それを使いました。`);
       }
       setSelectedId(clipId);
       if (pcm.compressed) toasts.push(COMPRESSED_NOTE, 'warn', 8000); // U-10
@@ -310,6 +317,103 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
     setJobs((js) => [...js, job]);
     enqueue(job);
   };
+  // ---- 15章 録音 ----
+  const recRef = useRef<MicRecorder | null>(null);
+  const [recFor, setRecFor] = useState<string | null>(null); // 準備の画面を開いているトラック
+  const [recording, setRecording] = useState<{ trackId: string; p0: number; t0: number; since: number } | null>(null);
+  const [recSettings, setRecSettings] = useState<RecSettings>(() => loadRecSettings() ?? { compensationMs: 0, measured: false, measuredAt: null, device: '' });
+  const [measuring, setMeasuring] = useState(false);
+  const [recMsg, setRecMsg] = useState<string | null>(null);
+  const [recElapsed, setRecElapsed] = useState(0);
+  const updateRec = (s: RecSettings) => { setRecSettings(s); saveRecSettings(s); };
+
+  const ensureMic = async (): Promise<MicRecorder> => {
+    if (recRef.current) return recRef.current;
+    const rec = new MicRecorder(engine.context());
+    try { await rec.open(); } catch (e) {
+      rec.close();
+      throw new Error(e instanceof DOMException && e.name === 'NotAllowedError'
+        ? 'マイクを使う許可がありません。ブラウザの設定でこのサイトのマイクを許可してください。'
+        : `マイクを開けませんでした（${e instanceof Error ? e.message : String(e)}）`);
+    }
+    recRef.current = rec;
+    // まだ測っていない時は、ブラウザの見積もりを初めの値にする（R-03）
+    if (!loadRecSettings()) {
+      const ctx = engine.context() as AudioContext & { outputLatency?: number };
+      updateRec({ compensationMs: Math.round(initialCompensationSec(ctx, rec.inputLatency()) * 1000), measured: false, measuredAt: null, device: rec.label() });
+    }
+    return rec;
+  };
+  const closeMic = () => { recRef.current?.close(); recRef.current = null; };
+
+  const openRecord = (trackId: string) => {
+    if (offline) { toasts.push('いまは録音できません（通信できません）。', 'warn'); return; }
+    setRecMsg(null);
+    setRecFor(trackId);
+  };
+  const measureLatencyNow = async () => {
+    setMeasuring(true); setRecMsg(null);
+    try {
+      engine.stop();
+      const rec = await ensureMic();
+      const ctx = engine.context();
+      if (ctx.state !== 'running') await ctx.resume();
+      const { take, clickTimes } = await recordClicks(ctx, rec);
+      const r = measureLatency(take.samples, take.sampleRate, take.firstSampleTime, clickTimes);
+      if (r.ok) {
+        updateRec({ compensationMs: Math.round(r.latencySec * 1000), measured: true, measuredAt: new Date().toISOString(), device: rec.label() });
+        toasts.push(`遅れは ${Math.round(r.latencySec * 1000)}ms でした（ばらつき ${(r.spreadSec * 1000).toFixed(1)}ms）。`);
+      } else {
+        setRecMsg(r.reason === 'quiet'
+          ? '「ピッ」がマイクに届きませんでした。イヤホンを外し、スピーカーの音量を上げてもう一度試してください。'
+          : '測るたびに値がばらつきました。静かな所でもう一度試してください。');
+      }
+    } catch (e) {
+      setRecMsg(e instanceof Error ? e.message : String(e));
+    } finally { setMeasuring(false); }
+  };
+  const startRecording = async (trackId: string) => {
+    setRecMsg(null);
+    try {
+      const rec = await ensureMic();
+      setRecFor(null);
+      await engine.play(); // いまの再生位置から、他のトラックとクリックを鳴らす
+      const timing = engine.timing();
+      if (!timing) throw new Error('再生を始められませんでした');
+      rec.start();
+      setRecording({ trackId, ...timing, since: performance.now() });
+    } catch (e) {
+      setRecMsg(e instanceof Error ? e.message : String(e));
+      setRecFor(trackId);
+    }
+  };
+  const stopRecording = async () => {
+    const r = recording;
+    const rec = recRef.current;
+    if (!r || !rec) return;
+    setRecording(null);
+    const take = await rec.stop();
+    engine.stop();
+    closeMic();
+    if (take.samples.length < take.sampleRate * 0.2) { toasts.push('録音できませんでした（短すぎるか、マイクの音が届いていません）。', 'warn'); return; }
+    // R-03：補正値ぶん前にずらした位置に置く
+    const startSec = takeStartSec({ p0: r.p0, t0: r.t0, firstSampleTime: take.firstSampleTime, compensationSec: recSettings.compensationMs / 1000 });
+    const now = new Date();
+    const name = `録音 ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const pcm = await takeToPcm(take.samples, take.sampleRate, `${name}.wav`);
+    const job: ImportJob = { id: ++jobSeq.current, name, file: null, drive: null, trackId: r.trackId, dropSec: null, recorded: { pcm, startSec }, pct: 0, step: '順番を待っています', error: null };
+    setJobs((js) => [...js, job]);
+    enqueue(job);
+  };
+  useEffect(() => {
+    if (!recording) return;
+    const t = setInterval(() => setRecElapsed((performance.now() - recording.since) / 1000), 200);
+    return () => clearInterval(t);
+  }, [recording]);
+  useEffect(() => () => closeMic(), []);
+  recordingRef.current = recording;
+  stopRecordingRef.current = stopRecording;
+
   const retryJob = (id: number) => {
     const job = jobs.find((j) => j.id === id);
     if (!job) return;
@@ -342,7 +446,7 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
         onBack={() => { engine.stop(); onBack(); }} onRename={(title) => edit([{ type: 'renameProject', title }])}
         onRetry={() => store.retry()} onRefresh={() => void refresh(true)} />
       <TopBar
-        compact={compact} playing={playing} interrupted={interrupted} pos={pos} bpm={bpm} timeSig={project.timeSig} local={settings}
+        compact={compact} recording={!!recording} onRecord={() => openRecord(selected?.trackId ?? tracks[0]?.id ?? '')} playing={playing} interrupted={interrupted} pos={pos} bpm={bpm} timeSig={project.timeSig} local={settings}
         canUndo={canUndo} canRedo={canRedo}
         onPlay={() => void togglePlay()} onHome={() => seek(0)}
         onTempoDraft={setTempoDraft}
@@ -392,6 +496,16 @@ export function SongScreen({ client, initial, me, onBack, onAuthError, offline =
       <Downloads items={downloads} onRetry={(id) => { setDownloads((d) => { const { [id]: _x, ...r } = d; void _x; return r; }); void fetchAsset(id); }} />
       <ImportJobs jobs={jobs} onRetry={retryJob} onClose={(id) => setJobs((js) => js.filter((j) => j.id !== id))} />
       <Toasts items={toasts.items} />
+      {recFor && <RecordDialog tracks={tracks} trackId={recFor} settings={recSettings} measuring={measuring} message={recMsg}
+        onChangeComp={(ms) => updateRec({ ...recSettings, compensationMs: Math.round(ms), measured: false })}
+        onMeasure={() => void measureLatencyNow()} onStart={(id) => void startRecording(id)}
+        onCancel={() => { setRecFor(null); if (!recording) closeMic(); }} />}
+      {recording && (
+        <div className="recbar" role="status">
+          <span className="recdot" />録音中 {Math.floor(recElapsed / 60)}:{String(Math.floor(recElapsed % 60)).padStart(2, '0')}（{tracks.find((t) => t.id === recording.trackId)?.name}）
+          <button className="rec" onClick={() => void stopRecording()}>■ 録音を止める</button>
+        </div>
+      )}
       {driveFor && <DriveDialog tracks={tracks} trackId={driveFor} onCancel={() => setDriveFor(null)}
         onOk={(ref, trackId) => { setDriveFor(null); addDrive(ref, trackId); }} />}
       <ConfirmDialog open={!heavyOk} title="この曲はスマホでは重すぎるかもしれません" okLabel="それでも開く"

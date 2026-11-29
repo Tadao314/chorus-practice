@@ -105,6 +105,11 @@ export class PlaybackEngine {
     else this.stoppedPos = sec;
   }
 
+  /** 録音（15章）：いま鳴らしている再生の始まり（タイムライン p0 を、オーディオの時計 t0 に鳴らした） */
+  timing(): { p0: number; t0: number } | null {
+    return this.playing ? { p0: this.p0, t0: this.t0 } : null;
+  }
+
   /** 画面に出す再生位置（E-08） */
   position(): number {
     if (!this.playing || !this.ctx) return this.stoppedPos;

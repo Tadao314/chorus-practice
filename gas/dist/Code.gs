@@ -424,6 +424,7 @@ var Chorus = (() => {
           sha256: m.sha256,
           parts,
           state: "ready",
+          source: m.source === "recording" ? "recording" : "upload",
           createdAt: pending.createdAt,
           createdBy: pending.createdBy
         };

@@ -26,7 +26,7 @@ export type ProjectSummary = Pick<Project, 'id' | 'title' | 'version' | 'updated
 export type MemberInfo = { id: string; name: string; role: Role; createdAt: string; revoked: boolean };
 
 /** beginAsset で送る音源の情報 */
-export type AssetMeta = Pick<Asset, 'originalName' | 'channels' | 'frames' | 'onsetSec' | 'sourceWasCompressed' | 'sha256'> & {
+export type AssetMeta = Pick<Asset, 'originalName' | 'channels' | 'frames' | 'onsetSec' | 'sourceWasCompressed' | 'sha256' | 'source'> & {
   bytes: number; // 変換後 WAV の大きさ
   partCount: number;
 };

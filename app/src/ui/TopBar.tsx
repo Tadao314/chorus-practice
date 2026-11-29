@@ -11,7 +11,7 @@ type Props = {
   bpm: number; timeSig: { num: number; den: number };
   local: ProjectLocal;
   canUndo: boolean; canRedo: boolean;
-  onPlay: () => void; onHome: () => void;
+  onPlay: () => void; onHome: () => void; onRecord: () => void; recording: boolean;
   onTempoDraft: (bpm: number) => void; onTempoCommit: () => void; onTempo: (bpm: number) => void;
   onTimeSig: (num: number, den: 2 | 4 | 8) => void;
   setLocal: (f: (l: ProjectLocal) => ProjectLocal) => void;
@@ -33,6 +33,7 @@ export function TopBar(p: Props) {
       <div className="group">
         <button className="primary play" onClick={p.onPlay}>{p.playing ? '■ 停止' : p.interrupted ? '▶ 再開' : '▶ 再生'}</button>
         <button onClick={p.onHome} aria-label="先頭へ">⏮</button>
+        {!p.recording && <button className="rec" onClick={p.onRecord} title="他のトラックを聴きながら録音する">● 録音</button>}
         <div className="pos" aria-label="現在位置">{formatBarBeat(p.pos, p.bpm, p.timeSig.num)}<small>{formatMinSec(p.pos)}</small></div>
       </div>
       <div className="group">
